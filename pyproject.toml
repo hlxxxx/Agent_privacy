@@ -1,0 +1,25 @@
+[project]
+name = "yinjian-studio"
+version = "0.1.0"
+description = "Local image and caption privacy review"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+  "fastapi>=0.115,<1",
+  "uvicorn>=0.32,<1",
+  "python-multipart>=0.0.20,<1",
+  "pillow>=11,<13",
+  "numpy>=1.26,<3",
+  "opencv-python>=4.10,<5",
+  "rapidocr-onnxruntime==1.4.4",
+  "filelock>=3.16,<4",
+]
+
+[dependency-groups]
+dev = ["httpx>=0.28,<1", "pytest>=8,<10", "qrcode>=8,<9"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

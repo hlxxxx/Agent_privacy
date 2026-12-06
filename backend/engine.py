@@ -1,0 +1,319 @@
+import asyncio
+from copy import deepcopy
+import secrets
+import time
+from fastapi import HTTPException
+from .domain import BASE, TOOLS, describe, digest, expanded, scan_text
+from .store import remove_tree
+
+
+def conflict(msg):
+    raise HTTPException(409, msg)
+
+
+def targets(t):
+    return [m["id"] for m in t.media] + (["TEXT"] if t.text else [])
+
+
+def name_of(t, target):
+    return next(
+        (f"图 {i}" for i, m in enumerate(t.media, 1) if m["id"] == target), "正文"
+    )
+
+
+def coverage(t, target, tool):
+    return next(
+        (c for c in t.coverage if (c["target"], c["tool"]) == (target, tool)), None
+    )
+
+
+def counted(t, target):
+    return any(
+        c["target"] == target and c["tool"] in BASE and c["status"] == "OK"
+        for c in t.coverage
+    )
+
+
+def gate(t):
+    block = [target for target in targets(t) if not counted(t, target)]
+    ack = [
+        dict(
+            id="risk-" + f["id"],
+            label=f"{name_of(t, f['target'])} · {f['label']} · {f['masked']} · "
+            + ("保留" if f["decision"] == "KEEP" else "标为误报"),
+        )
+        for f in t.findings
+        if f["high"] and f["decision"] in {"KEEP", "FALSE_POSITIVE"}
+    ]
+    ack.extend(
+        dict(
+            id=c["target"] + "-" + c["tool"],
+            label=name_of(t, c["target"]) + " · " + c["message"],
+        )
+        for c in t.coverage
+        if c["status"] != "OK"
+    )
+    return block, ack
+
+
+def view(t):
+    block, ack = gate(t)
+    sizes = {m["id"]: (m["width"], m["height"]) for m in t.media}
+    fs = []
+    for f in t.findings:
+        visible = {
+            k: v
+            for k, v in f.items()
+            if k not in {"original_box", "source", "value_digest", "characters"}
+        }
+        if f["box"]:
+            visible["mask_box"] = expanded(f["box"], *sizes[f["target"]])
+        fs.append({**visible, **describe(f, t.intent)})
+    return dict(
+        id=t.id,
+        state=t.state,
+        revision=t.revision,
+        expires=t.expires,
+        text=t.text,
+        intent=t.intent.model_dump(),
+        original_view=t.original_view,
+        media=[{k: v for k, v in m.items() if k != "sha256"} for m in t.media],
+        findings=fs,
+        coverage=t.coverage,
+        blocked=block,
+        acks=ack,
+        progress=t.progress,
+        problem=t.problem,
+        theme=t.theme,
+        history={k: [bool(v[0]), bool(v[1])] for k, v in t.history.items()},
+        files=t.files if t.state == "EXPORTED" else [],
+    )
+
+
+def snapshot(t, target):
+    return (
+        t.text if target == "TEXT" else None,
+        deepcopy([f for f in t.findings if f["target"] == target]),
+    )
+
+
+def checkpoint(t, target):
+    undo, redo = t.history.setdefault(target, ([], []))
+    undo.append(snapshot(t, target))
+    del undo[:-40]
+    redo.clear()
+
+
+def move_history(t, target, undo):
+    stacks = t.history.setdefault(target, ([], []))
+    src, dst = stacks if undo else stacks[::-1]
+    if not src:
+        conflict("没有可恢复的操作")
+    dst.append(snapshot(t, target))
+    text, items = src.pop()
+    if target == "TEXT":
+        t.text = text
+    t.findings = [f for f in t.findings if f["target"] != target] + items
+
+
+def invalidate(t):
+    t.token = None
+    t.problem = None
+    t.revision += 1
+    t.state = "REVIEW_REQUIRED"
+
+
+def ensure_edit(t, rev):
+    if t.state not in {"REVIEW_REQUIRED", "APPROVED"}:
+        conflict("当前任务已锁定")
+    if rev != t.revision:
+        conflict("复核版本已更新，请按最新内容重试")
+
+
+async def check(store, t, target, tool):
+    started = time.monotonic()
+    idx = name_of(t, target)
+    t.progress = (
+        (idx + f" / {len(t.media)}" if target != "TEXT" else idx)
+        + " · 正在检查"
+        + TOOLS[tool]
+    )
+    blocks = t.blocks.get(target, [])
+    if target == "TEXT":
+        try:
+            status, out = "OK", scan_text(t.text)
+        except Exception:
+            status, out = "FAILED", None
+    elif (
+        tool == "pii.scan"
+        and (coverage(t, target, "ocr.detect") or {}).get("status") != "OK"
+    ):
+        status, out = "FAILED", None
+    else:
+        status, out = await store.worker.run(tool, t.path, target, blocks)
+    elapsed = int((time.monotonic() - started) * 1000)
+    message = (
+        TOOLS[tool]
+        + {
+            "OK": "已完成",
+            "TIMEOUT": "超时",
+            "FAILED": "未完成",
+            "NOT_SUPPORTED": "未覆盖此版式，请手工核对头像与昵称",
+        }[status]
+    )
+    t.coverage = [c for c in t.coverage if (c["target"], c["tool"]) != (target, tool)]
+    t.coverage.append(
+        dict(
+            target=target,
+            tool=tool,
+            label=TOOLS[tool],
+            status=status,
+            message=message,
+            duration_ms=elapsed,
+        )
+    )
+    if status == "OK":
+        if tool == "ocr.detect":
+            t.blocks[target] = out
+        else:
+            t.findings.extend({**f, "source": tool} for f in out)
+    store.audit(t, tool, status, elapsed)
+
+
+async def scan(store, t, retry=None):
+    try:
+        if retry:
+            existing = {f["id"] for f in t.findings}
+            target, tool = retry
+            plan = [(target, tool)]
+            if (
+                target != "TEXT"
+                and tool == "pii.scan"
+                and coverage(t, target, "ocr.detect")["status"] != "OK"
+            ):
+                plan.insert(0, (target, "ocr.detect"))
+            if tool == "ocr.detect":
+                plan.append((target, "pii.scan"))
+                if (
+                    t.intent.scene == "chat"
+                    and (coverage(t, target, "layout.chat_candidates") or {}).get(
+                        "status"
+                    )
+                    != "OK"
+                ):
+                    plan.append((target, "layout.chat_candidates"))
+        else:
+            plan = [
+                (m["id"], tool)
+                for m in t.media
+                for tool in (
+                    *BASE,
+                    *(["layout.chat_candidates"] if t.intent.scene == "chat" else []),
+                )
+            ]
+            if t.text:
+                plan.insert(0, ("TEXT", "pii.scan"))
+        for target, tool in plan:
+            if retry and (coverage(t, target, tool) or {}).get("status") == "OK":
+                continue
+            await check(store, t, target, tool)
+        if retry and retry[0] in t.history:
+            added = [f for f in t.findings if f["id"] not in existing]
+            for stack in t.history[retry[0]]:
+                for _, items in stack:
+                    items.extend(deepcopy(added))
+        t.theme = await asyncio.to_thread(
+            store.provider.theme, t.intent.scene, {f["category"] for f in t.findings}
+        )
+        t.revision += 1
+        state = (
+            "REVIEW_REQUIRED"
+            if any(counted(t, k) for k in targets(t))
+            else "SCAN_FAILED"
+        )
+    except Exception:
+        state = "SCAN_FAILED"
+        t.problem = dict(target=None, message="本地扫描未能完成，请重新扫描。")
+    t.progress = ""
+    store.transition(t, state)
+
+
+def start_scan(store, t, retry=None):
+    if retry is None:
+        t.original_view = False
+        t.findings = []
+        t.coverage = []
+        t.blocks = {}
+        t.history = {}
+    t.token = t.problem = None
+    t.progress = "正在准备本地检查"
+    store.transition(t, "SCANNING")
+    t.job = asyncio.create_task(scan(store, t, retry))
+
+
+def approve(store, t, revision, ack):
+    ensure_edit(t, revision)
+    if t.original_view:
+        conflict("请先切回脱敏预览")
+    block, required = gate(t)
+    if block or any(f["decision"] == "PENDING" for f in t.findings):
+        conflict("请先完成复核并补齐底线检查")
+    if set(ack) != {a["id"] for a in required}:
+        conflict("请逐项确认高风险处置和检查缺口")
+    t.token = dict(
+        id=secrets.token_urlsafe(32),
+        revision=t.revision,
+        input_hash=t.input_hash,
+        snapshot=digest(t.findings),
+        ack=sorted(ack),
+        expires=min(time.time() + 120, t.expires),
+    )
+    store.transition(t, "APPROVED")
+    return t.token["id"]
+
+
+def start_export(store, t, token):
+    proof = t.token
+    if not proof or not secrets.compare_digest(proof["id"], token):
+        conflict("确认凭证无效，请重新确认")
+    if t.state in {"EXPORTING", "EXPORTED"}:
+        return
+    if (
+        t.state != "APPROVED"
+        or time.time() >= proof["expires"]
+        or proof["input_hash"] != t.input_hash
+        or proof["revision"] != t.revision
+        or proof["snapshot"] != digest(t.findings)
+    ):
+        conflict("确认已过期或复核已变化")
+    store.transition(t, "EXPORTING")
+    t.progress = "正在生成副本"
+    t.job = asyncio.create_task(export(store, t))
+
+
+async def export(store, t):
+    problem = None
+    try:
+        args = (t.path, t.media, t.text, t.findings)
+        status, files = await store.worker.run("export.render", *args, timeout=90)
+        store.audit(t, "export.render", status)
+        if status != "OK":
+            raise ValueError()
+        t.progress = "正在复检"
+        status, problem = await store.worker.run(
+            "export.verify", *args, files, timeout=120
+        )
+        store.audit(t, "export.verify", status)
+        if status != "OK":
+            raise ValueError()
+        t.files = files
+        store.transition(t, "EXPORTED")
+    except Exception:
+        remove_tree(t.path / "exports")
+        t.files = []
+        t.token = None
+        t.problem = problem or dict(
+            target=targets(t)[0], message="生成或复检未完成，请核对后重试"
+        )
+        store.transition(t, "REVIEW_REQUIRED")
+    t.progress = ""
