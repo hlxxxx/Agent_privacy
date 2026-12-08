@@ -28,13 +28,15 @@ export function Canvas(p: Props) {
     live = useRef(p);
   live.current = p;
   const stageRef = useRef<Konva.Stage | null>(null),
-    groupRef = useRef<Konva.Group | null>(null);
+    groupRef = useRef<Konva.Group | null>(null),
+    imageRef = useRef<HTMLImageElement | null>(null);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [mode, setMode] = useState("inspect"),
     [zoom, setZoom] = useState(1),
     [pan, setPan] = useState({ x: 0, y: 0 });
   const [size, setSize] = useState({ w: 600, h: 430 }),
-    [loadError, setLoadError] = useState(false);
+    [loadError, setLoadError] = useState(false),
+    [imgVersion, setImgVersion] = useState(0);
   const { t, m, original, selected } = p;
   const fit = Math.max(
     0.01,
@@ -98,6 +100,7 @@ export function Canvas(p: Props) {
     layer.add(g);
     groupRef.current = g;
     const image = new Image();
+    imageRef.current = image;
     const node = new Konva.Image({
       image,
       width: m.width,
@@ -105,11 +108,15 @@ export function Canvas(p: Props) {
       listening: false,
     });
     g.add(node);
-    image.onload = () => layer.batchDraw();
+    image.onload = () => {
+      setImgVersion((v) => v + 1);
+      layer.batchDraw();
+    };
     image.onerror = () => setLoadError(true);
     image.src = base(t) + "/media/" + m.id;
     return () => {
       image.onload = image.onerror = null;
+      imageRef.current = null;
       stage.destroy();
       groupRef.current = null;
       stageRef.current = null;
@@ -139,16 +146,64 @@ export function Canvas(p: Props) {
         const [x, y, r, b] = f.box!;
         if (f.decision === "MASK" && f.mask_box) {
           const [l, top, right, bot] = f.mask_box;
-          marks.add(
-            new Konva.Rect({
-              x: l,
-              y: top,
-              width: right - l,
-              height: bot - top,
-              fill: "#212d28",
-              listening: false,
-            }),
-          );
+          const bw = right - l;
+          const bh = bot - top;
+          const style = f.mask_style || "solid";
+          const imgEl = imageRef.current;
+          if (
+            (style === "mosaic" || style === "blur") &&
+            imgEl?.complete &&
+            imgEl.naturalWidth > 0 &&
+            bw > 0 &&
+            bh > 0
+          ) {
+            const tile = document.createElement("canvas");
+            if (style === "mosaic") {
+              const block = Math.max(8, Math.min(28, Math.floor(Math.min(bw, bh) / 6)));
+              tile.width = Math.max(2, Math.round(bw / block));
+              tile.height = Math.max(2, Math.round(bh / block));
+              tile
+                .getContext("2d")
+                ?.drawImage(imgEl, l, top, bw, bh, 0, 0, tile.width, tile.height);
+            } else {
+              tile.width = bw;
+              tile.height = bh;
+              const tctx = tile.getContext("2d");
+              if (tctx) {
+                const shift = Math.max(8, Math.min(48, Math.round(bw / 5)));
+                tctx.filter = "blur(4px)";
+                tctx.globalAlpha = 0.28;
+                for (let k = -3; k <= 3; k++) {
+                  const dx = Math.round((k * shift) / 3);
+                  tctx.drawImage(imgEl, l, top, bw, bh, dx, 0, bw, bh);
+                }
+                tctx.globalAlpha = 1;
+                tctx.filter = "none";
+              }
+            }
+            marks.add(
+              new Konva.Shape({
+                listening: false,
+                sceneFunc: (ctx) => {
+                  ctx.save();
+                  ctx.imageSmoothingEnabled = style !== "mosaic";
+                  ctx.drawImage(tile, l, top, bw, bh);
+                  ctx.restore();
+                },
+              }),
+            );
+          } else {
+            marks.add(
+              new Konva.Rect({
+                x: l,
+                y: top,
+                width: bw,
+                height: bh,
+                fill: "#212d28",
+                listening: false,
+              }),
+            );
+          }
         }
         const active = f.id === selected;
         const rect = new Konva.Rect({
@@ -199,8 +254,8 @@ export function Canvas(p: Props) {
       const q = g.getRelativePointerPosition()!;
       return { x: clamp(q.x, m.width), y: clamp(q.y, m.height) };
     }
-    stage.on("pointerdown.edit", () => {
-      if (mode === "pan") {
+    stage.on("pointerdown.edit", (ev) => {
+      if (mode === "pan" || (mode === "inspect" && ev.target === stage)) {
         dragStart = stage.getPointerPosition();
         return;
       }
@@ -236,7 +291,8 @@ export function Canvas(p: Props) {
     });
     function finish() {
       if (dragStart) {
-        setPan({ x: pan.x + g.x() - pos.x, y: pan.y + g.y() - pos.y });
+        if (g.x() !== pos.x || g.y() !== pos.y)
+          setPan({ x: pan.x + g.x() - pos.x, y: pan.y + g.y() - pos.y });
         dragStart = null;
       }
       if (draft) {
@@ -251,6 +307,23 @@ export function Canvas(p: Props) {
       }
     }
     stage.on("pointerup.edit pointercancel.edit", finish);
+    stage.on("wheel.edit", (ev) => {
+      ev.evt.preventDefault();
+      const pointer = stage.getPointerPosition();
+      if (!pointer) return;
+      const nextZoom = Math.min(
+        8,
+        Math.max(0.5, zoom * (ev.evt.deltaY < 0 ? 1.15 : 1 / 1.15)),
+      );
+      const nextFactor = fit * nextZoom;
+      const ix = (pointer.x - pos.x) / factor;
+      const iy = (pointer.y - pos.y) / factor;
+      setZoom(nextZoom);
+      setPan({
+        x: pointer.x - ix * nextFactor - (size.w - m.width * nextFactor) / 2,
+        y: pointer.y - iy * nextFactor - (size.h - m.height * nextFactor) / 2,
+      });
+    });
     window.addEventListener("pointerup", finish);
     layer.batchDraw();
     return () => {
@@ -258,7 +331,7 @@ export function Canvas(p: Props) {
       stage.off(".edit");
       marks.destroy();
     };
-  }, [m.id, size, zoom, pan, mode, original, selected, t.revision]);
+  }, [m.id, size, zoom, pan, mode, original, selected, t.revision, imgVersion]);
   const hist = t.history[m.id] || [false, false];
   return (
     <>

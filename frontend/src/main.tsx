@@ -247,6 +247,47 @@ function App() {
         : prev.map((f, i) => (i === index ? additions[0] : f)),
     );
   }
+  function cropFile(index: number, file: File) {
+    const url = URL.createObjectURL(file);
+    urls.current.add(url);
+    setFiles((prev) =>
+      prev.map((f, i) =>
+        i === index
+          ? {
+              ...f,
+              originalUrl: f.originalUrl ?? f.url,
+              originalFile: f.originalFile ?? f.file,
+              originalId: f.originalId ?? f.id,
+              url,
+              file,
+              id: undefined,
+              cropped: true,
+              error: undefined,
+              checking: false,
+            }
+          : f,
+      ),
+    );
+  }
+  function restoreFile(index: number) {
+    setFiles((prev) =>
+      prev.map((f, i) =>
+        i === index && f.originalUrl
+          ? {
+              ...f,
+              url: f.originalUrl,
+              file: f.originalFile,
+              id: f.originalId,
+              originalUrl: undefined,
+              originalFile: undefined,
+              originalId: undefined,
+              cropped: false,
+              error: undefined,
+            }
+          : f,
+      ),
+    );
+  }
   async function loadExample() {
     await run(async () => {
       const f = await example();
@@ -492,6 +533,8 @@ function App() {
                 setText={setCaption}
                 setIntent={setIntent}
                 add={add}
+                crop={cropFile}
+                restore={restoreFile}
                 remove={(i) => setFiles((v) => v.filter((_, j) => i !== j))}
                 busy={busy}
                 valid={valid}

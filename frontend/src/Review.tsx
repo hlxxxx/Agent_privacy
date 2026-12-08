@@ -80,7 +80,7 @@ export function Review({
       firstPending?.target || t.media[0]?.id || "TEXT",
     ),
     [selected, select] = useState(firstPending?.id || ""),
-    [locate, focus] = useState(firstPending ? 1 : 0);
+    [locate, focus] = useState(0);
   const active = all.find((f) => f.id === selected);
   const siblings = active
     ? groups.find((group) => group[0].group === active.group)
@@ -439,6 +439,39 @@ export function Review({
               </p>
               {active.decision !== "PENDING" && (
                 <small className="fixed">{decisions[active.decision]}</small>
+              )}
+              {active.box && (
+                <div className="style-row" role="group" aria-label="遮挡样式">
+                  <span>遮挡样式</span>
+                  {(
+                    [
+                      ["mosaic", "马赛克"],
+                      ["blur", "动感模糊"],
+                      ["solid", "纯色块"],
+                    ] as const
+                  ).map(([styleKey, styleLabel]) => {
+                    const currentStyle = active.mask_style || "solid";
+                    return (
+                      <button
+                        key={styleKey}
+                        type="button"
+                        disabled={busy}
+                        aria-pressed={currentStyle === styleKey}
+                        className={currentStyle === styleKey ? "chosen" : ""}
+                        onClick={() =>
+                          void edit({
+                            action: "style",
+                            id: active.id,
+                            target: active.target,
+                            mask_style: styleKey,
+                          })
+                        }
+                      >
+                        {styleLabel}
+                      </button>
+                    );
+                  })}
+                </div>
               )}
               {["gps", "exif"].includes(active.category) ? (
                 <p className="fixed">

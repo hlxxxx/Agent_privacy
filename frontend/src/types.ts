@@ -7,6 +7,7 @@ export type Intent = {
 };
 export type Media = { id: string; name: string; width: number; height: number };
 export type Box = [number, number, number, number];
+export type MaskStyle = "solid" | "mosaic" | "blur";
 export type Finding = {
   id: string;
   label: string;
@@ -14,6 +15,7 @@ export type Finding = {
   group: string;
   box: Box | null;
   mask_box?: Box;
+  mask_style?: MaskStyle;
   span: [number, number] | null;
   target: string;
   decision: string;
@@ -60,6 +62,10 @@ export type DraftFile = {
   url: string;
   file?: File;
   id?: string;
+  originalUrl?: string;
+  originalFile?: File;
+  originalId?: string;
+  cropped?: boolean;
   error?: string;
   checking?: boolean;
 };

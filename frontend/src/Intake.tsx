@@ -3,6 +3,7 @@ import {
   ArrowRight,
   Check,
   ChevronRight,
+  Crop,
   FileImage,
   FileText,
   ImagePlus,
@@ -15,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { Modal, Settings } from "./components";
+import { CropModal } from "./CropModal";
 import { scenes, type DraftFile, type Intent } from "./types";
 
 type Props = {
@@ -27,6 +29,8 @@ type Props = {
   setText: (text: string) => void;
   setIntent: (intent: Intent) => void;
   add: (files: File[], replace?: number) => void;
+  crop: (i: number, file: File) => void;
+  restore: (i: number) => void;
   remove: (i: number) => void;
   scan: () => void;
   demo: () => void;
@@ -63,7 +67,8 @@ export function Intake(p: Props) {
   );
   const [settings, showSettings] = useState(false),
     [draft, setDraft] = useState(p.intent),
-    [drag, setDrag] = useState(false);
+    [drag, setDrag] = useState(false),
+    [previewIndex, setPreviewIndex] = useState<number | null>(null);
   const input = useRef<HTMLInputElement>(null),
     replacing = useRef<number | undefined>(undefined);
   const textArea = useRef<HTMLTextAreaElement>(null);
@@ -210,38 +215,69 @@ export function Intake(p: Props) {
               </button>
             ) : (
               <div className="selected-files">
-                {p.files.map((f, i) => (
-                  <div key={f.key} className="file-row">
-                    {f.error ? (
-                      <FileImage />
-                    ) : (
-                      <img src={f.url} alt={"图 " + (i + 1)} />
-                    )}
-                    <div>
-                      <b>{f.name}</b>
-                      <small className={f.error ? "error" : ""}>
-                        {f.error ||
-                          (f.checking ? "正在检查文件…" : "图 " + (i + 1))}
-                      </small>
+                {p.files.map((f, i) => {
+                  const canPreview = !f.error && !f.checking;
+                  return (
+                    <div
+                      key={f.key}
+                      className="file-row"
+                      onDoubleClick={() => {
+                        if (canPreview) setPreviewIndex(i);
+                      }}
+                    >
+                      {f.error ? (
+                        <FileImage />
+                      ) : (
+                        <img
+                          src={f.url}
+                          alt={"图 " + (i + 1)}
+                          title={canPreview ? "双击查看大图或裁剪" : undefined}
+                        />
+                      )}
+                      <div>
+                        <b>{f.name}</b>
+                        <small className={f.error ? "error" : ""}>
+                          {f.error ||
+                            (f.checking
+                              ? "正在检查文件…"
+                              : "图 " +
+                                (i + 1) +
+                                (f.cropped ? " · 已裁剪" : "") +
+                                " · 双击查看或裁剪")}
+                        </small>
+                      </div>
+                      {canPreview && (
+                        <button
+                          className="icon push"
+                          title="查看大图或裁剪"
+                          aria-label={"查看或裁剪图 " + (i + 1)}
+                          onClick={() => setPreviewIndex(i)}
+                        >
+                          <Crop />
+                        </button>
+                      )}
+                      <button
+                        className={canPreview ? "icon" : "icon push"}
+                        title="替换图片"
+                        aria-label={"替换图 " + (i + 1)}
+                        onClick={() => pick(i)}
+                      >
+                        <Replace />
+                      </button>
+                      <button
+                        className="icon"
+                        title="移除图片"
+                        aria-label={"移除图 " + (i + 1)}
+                        onClick={() => {
+                          if (previewIndex === i) setPreviewIndex(null);
+                          p.remove(i);
+                        }}
+                      >
+                        <X />
+                      </button>
                     </div>
-                    <button
-                      className="icon push"
-                      title="替换图片"
-                      aria-label={"替换图 " + (i + 1)}
-                      onClick={() => pick(i)}
-                    >
-                      <Replace />
-                    </button>
-                    <button
-                      className="icon"
-                      title="移除图片"
-                      aria-label={"移除图 " + (i + 1)}
-                      onClick={() => p.remove(i)}
-                    >
-                      <X />
-                    </button>
-                  </div>
-                ))}
+                  );
+                })}
                 {p.files.length < 3 && (
                   <button className="add-another" onClick={() => pick()}>
                     <ImagePlus />
@@ -345,6 +381,14 @@ export function Intake(p: Props) {
             </button>
           </div>
         </Modal>
+      )}
+      {previewIndex !== null && p.files[previewIndex] && !p.files[previewIndex].error && (
+        <CropModal
+          draft={p.files[previewIndex]}
+          onApply={(file) => p.crop(previewIndex, file)}
+          onRestore={() => p.restore(previewIndex)}
+          close={() => setPreviewIndex(null)}
+        />
       )}
     </div>
   );

@@ -3,7 +3,7 @@ from copy import deepcopy
 import secrets
 import time
 from fastapi import HTTPException
-from .domain import BASE, TOOLS, describe, digest, expanded, scan_text
+from .domain import BASE, TOOLS, describe, digest, expanded, intersects, scan_text
 from .store import remove_tree
 
 
@@ -217,6 +217,53 @@ async def scan(store, t, retry=None):
             if retry and (coverage(t, target, tool) or {}).get("status") == "OK":
                 continue
             await check(store, t, target, tool)
+        if await asyncio.to_thread(store.provider.status):
+            if t.text and (not retry or retry == ("TEXT", "pii.scan")):
+                t.progress = "正文 · 正在调用本地模型识别"
+                for hit in await asyncio.to_thread(store.provider.extract_text, t.text):
+                    sa, sb = hit["span"]
+                    if any(
+                        sa < f["span"][1] and sb > f["span"][0]
+                        for f in t.findings
+                        if f["target"] == "TEXT" and f.get("span")
+                    ):
+                        continue
+                    t.findings.append({**hit, "source": "model.text"})
+            for m in t.media:
+                mid = m["id"]
+                if retry and retry[0] != mid:
+                    continue
+                if not counted(t, mid):
+                    continue
+                t.progress = name_of(t, mid) + " · 正在调用本地模型看图识字"
+                hits = await asyncio.to_thread(
+                    store.provider.analyze_image,
+                    t.path / (mid + ".png"),
+                    m["width"],
+                    m["height"],
+                    t.blocks.get(mid, []),
+                )
+                for hit in hits:
+                    box = hit.get("box")
+                    if not box:
+                        continue
+                    area = max(1, (box[2] - box[0]) * (box[3] - box[1]))
+                    if any(
+                        intersects(box, f["box"])
+                        and (
+                            f["category"] == hit["category"]
+                            or (
+                                max(0, min(box[2], f["box"][2]) - max(box[0], f["box"][0]))
+                                * max(0, min(box[3], f["box"][3]) - max(box[1], f["box"][1]))
+                            )
+                            / area
+                            > 0.4
+                        )
+                        for f in t.findings
+                        if f["target"] == mid and f.get("box")
+                    ):
+                        continue
+                    t.findings.append({**hit, "target": mid, "source": "model.vision"})
         if retry and retry[0] in t.history:
             added = [f for f in t.findings if f["id"] not in existing]
             for stack in t.history[retry[0]]:

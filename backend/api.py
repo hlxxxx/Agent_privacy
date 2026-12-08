@@ -32,6 +32,7 @@ class Review(Strict):
         "decision",
         "add",
         "box",
+        "style",
         "delete",
         "bulk",
         "text",
@@ -44,6 +45,7 @@ class Review(Strict):
     target: str = "TEXT"
     id: str = ""
     decision: Literal["MASK", "KEEP", "FALSE_POSITIVE", "PENDING"] | None = None
+    mask_style: Literal["solid", "mosaic", "blur"] | None = None
     box: list[int] | None = Field(default=None, min_length=4, max_length=4)
     original: bool = False
     category: str = ""
@@ -391,15 +393,26 @@ def create_app(data_dir=None):
                     e.conflict("没有匹配的待处理项")
             if act == "decision" and (not p.decision or f["category"] == "manual"):
                 raise HTTPException(422, "无效决定")
+            if act == "style" and (not p.mask_style or not f["box"]):
+                raise HTTPException(422, "此项不支持修改遮挡样式")
             if act == "box" and not f["box"]:
                 raise HTTPException(422, "此项没有选框")
             if act == "delete" and f["category"] != "manual":
                 raise HTTPException(422, "请指定保留或误报")
             e.checkpoint(t, target)
             if act == "add":
-                t.findings.append(finding("manual", target, box=p.box))
+                t.findings.append(
+                    finding(
+                        "manual",
+                        target,
+                        box=p.box,
+                        mask_style=p.mask_style,
+                    )
+                )
             elif act == "box":
                 f["box"] = p.box
+            elif act == "style":
+                f["mask_style"] = p.mask_style
             elif act == "delete":
                 t.findings.remove(f)
             elif act == "decision":

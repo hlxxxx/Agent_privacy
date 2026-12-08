@@ -98,7 +98,7 @@ def ocr(path):
 def image_pii(blocks, target):
     out = []
     for line, text, cells in blocks:
-        for hit in scan_text(text):
+        for hit in scan_text(text, short_ocr=len(text.strip()) <= 10):
             start, end = hit["span"]
             boxes = cells[start:end]
             box = (
