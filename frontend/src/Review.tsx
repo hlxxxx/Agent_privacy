@@ -15,9 +15,17 @@ import {
   Undo2,
   AlertTriangle,
 } from "lucide-react";
+import { DesignPanel } from "./DesignPanel";
 import { Canvas } from "./Canvas";
 import { IntentFields, Modal } from "./components";
-import { decisions, targetName, type Finding, type Task } from "./types";
+import {
+  base,
+  platforms,
+  decisions,
+  targetName,
+  type Finding,
+  type Task,
+} from "./types";
 type Props = {
   t: Task;
   busy: boolean;
@@ -52,7 +60,15 @@ function rankedCases(t: Task) {
   }
   const rank = (arr: Finding[]) => [
     Number(!arr.some((f) => f.decision === "PENDING")),
-    arr.some((f) => f.high) ? 0 : arr.some((f) => f.priority) ? 1 : 2,
+    Number(!!arr[0].reference),
+    arr.some((f) => f.children?.length)
+      ? 0
+      : arr.some((f) => f.high)
+        ? 1
+        : arr.some((f) => f.priority)
+          ? 2
+          : 3,
+    Number(!arr.some((f) => f.high)),
     tabs.indexOf(arr[0].target),
     Number(!arr.some((f) => f.priority)),
   ];
@@ -82,6 +98,22 @@ export function Review({
     [selected, select] = useState(firstPending?.id || ""),
     [locate, focus] = useState(0);
   const active = all.find((f) => f.id === selected);
+  const fields = all.filter(
+    (f) => active?.children?.includes(f.id) && f.decision === "PENDING",
+  );
+  // Keep copy numbers stable when the pending queue reorders after a decision.
+  const replicas = t.media.flatMap((m) =>
+    t.findings.filter((f) => f.reference && f.target === m.id),
+  );
+  const pendingReplicas = replicas.filter(
+    (f) => f.decision === "PENDING" && f.can_sync,
+  );
+  const documents = t.findings.filter(
+    (f) =>
+      f.target === tab &&
+      f.decision === "PENDING" &&
+      ["identity", "card", "certificate", "contract"].includes(f.category),
+  );
   const siblings = active
     ? groups.find((group) => group[0].group === active.group)
     : undefined;
@@ -241,6 +273,12 @@ export function Review({
       say("");
     }
   }
+  async function assist(f: Finding, action: "smart" | "sync") {
+    if (await edit({ action, target: f.target, id: f.id })) {
+      focus((n) => n + 1);
+      say("请放大检查处理结果，可撤销或重新选择。");
+    }
+  }
   function showTarget(k: string) {
     setTab(k);
     select(
@@ -322,6 +360,68 @@ export function Review({
           。
         </p>
       )}
+      {t.sharing_tip && (
+        <p className="hint">
+          {platforms[t.intent.platform]} · {t.sharing_tip}（通用建议）
+        </p>
+      )}
+      {t.intent.platform !== "none" && !t.sharing_tip && (
+        <details className="policy-panel">
+          <summary>
+            <ClipboardCheck size={17} />
+            {platforms[t.intent.platform]} · 平台规则
+            <span>
+              {t.rules.length ? t.rules.length + " 条提示" : "未匹配提示"}
+            </span>
+            <ChevronDown size={16} className="push" />
+          </summary>
+          <p>
+            仅核对部分公开条目，不能判断授权或保证过审。打开官方来源将访问外部网站。
+          </p>
+          {t.rules.map((r) => (
+            <article key={r.id}>
+              <strong>
+                {targetName(t, r.target)} · {r.title}
+              </strong>
+              <p>线索　{r.evidence.join("、")}</p>
+              <p>{r.advice}</p>
+              <small>
+                <a href={r.url} target="_blank" rel="noopener noreferrer">
+                  {r.source} ↗
+                </a>
+                　核对于 {r.reviewed}
+              </small>
+              <button
+                className="text-button"
+                onClick={() => {
+                  const match = all.find((f) => r.related.includes(f.id));
+                  if (match) pick(match, true);
+                  else showTarget(r.target);
+                }}
+              >
+                查看素材
+              </button>
+            </article>
+          ))}
+        </details>
+      )}
+      {replicas.length > 0 && (
+        <div className="copy-strip">
+          <strong>找到 {replicas.length} 处嵌套图片</strong>
+          <span>先处理原图，再逐处同步</span>
+          {replicas.map((f, i) => (
+            <button
+              key={f.id}
+              className={selected === f.id ? "chosen" : ""}
+              onClick={() => pick(f, true)}
+            >
+              {f.decision !== "PENDING" && <Check size={13} />}
+              {targetName(t, f.reference!)} → {targetName(t, f.target)} ·{" "}
+              {i + 1}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="review-grid">
         <section className="panel canvas-panel">
           <div className="tabs" aria-label="素材预览">
@@ -335,6 +435,7 @@ export function Review({
               >
                 {k === "TEXT" ? <FileText /> : <ImageIcon />}
                 {targetName(t, k)}
+                {t.media.find((m) => m.id === k)?.reference ? " · 参考" : ""}
               </button>
             ))}
             {!tabs.includes("TEXT") && (
@@ -349,25 +450,83 @@ export function Review({
             )}
           </div>
           {media ? (
-            <Canvas
-              key={media.id}
-              t={t}
-              m={media}
-              selected={selected}
-              locate={locate}
-              original={original}
-              setOriginal={setOriginal}
-              pick={(f) => pick(f)}
-              edit={modify}
-              del={(f) => {
-                if (f.category === "manual")
-                  void edit({ action: "delete", target: tab, id: f.id });
-                else {
-                  delId(f.id);
-                  setModal("delete");
-                }
-              }}
-            />
+            <>
+              {documents.length > 1 && !original && (
+                <div className="batch-design">
+                  <div className="sample-tiles" aria-hidden="true">
+                    {documents.slice(0, 4).map((f) => (
+                      <img key={f.id} src={base(t) + "/art/" + f.kind} alt="" />
+                    ))}
+                  </div>
+                  <div>
+                    <strong>保留排版，替换文档内容</strong>
+                    <small>
+                      使用本地示意图覆盖整个选区，含框内已保留的字段。可撤销。
+                    </small>
+                  </div>
+                  <button
+                    disabled={busy}
+                    onClick={async () => {
+                      if (
+                        await edit({
+                          action: "illustrate_all",
+                          id: documents[0].id,
+                          target: tab,
+                        })
+                      ) {
+                        say(
+                          "已替换 " +
+                            documents.length +
+                            " 处缩略图。切换原图可对照检查。",
+                        );
+                      }
+                    }}
+                  >
+                    一键替换本图 {documents.length} 处文档缩略图
+                  </button>
+                </div>
+              )}
+              <Canvas
+                key={media.id}
+                t={t}
+                m={media}
+                selected={selected}
+                locate={locate}
+                original={original}
+                setOriginal={setOriginal}
+                pick={(f) => pick(f)}
+                edit={modify}
+                del={(f) => {
+                  if (f.category === "manual")
+                    void edit({ action: "delete", target: tab, id: f.id });
+                  else {
+                    delId(f.id);
+                    setModal("delete");
+                  }
+                }}
+              />
+              {t.media.length > 1 && (
+                <label className="check reference-check">
+                  <input
+                    type="checkbox"
+                    checked={!!media.reference}
+                    disabled={
+                      busy ||
+                      (!media.reference &&
+                        t.media.filter((m) => !m.reference).length === 1)
+                    }
+                    onChange={(ev) =>
+                      edit({
+                        action: "reference",
+                        target: media.id,
+                        reference: ev.target.checked,
+                      })
+                    }
+                  />
+                  {targetName(t, media.id)} 仅作参考，不导出此图
+                </label>
+              )}
+            </>
           ) : (
             <>
               <div className="canvas-tools">
@@ -440,7 +599,85 @@ export function Review({
               {active.decision !== "PENDING" && (
                 <small className="fixed">{decisions[active.decision]}</small>
               )}
-              {active.box && (
+              {active.box && !active.reference && (
+                <DesignPanel
+                  key={active.id}
+                  t={t}
+                  active={active}
+                  disabled={busy || original}
+                  apply={async (action, design) => {
+                    if (
+                      await edit({
+                        action,
+                        id: active.id,
+                        target: active.target,
+                        design,
+                      })
+                    ) {
+                      focus((n) => n + 1);
+                      say("已替换为示意图，请核对边缘与版式。可撤销。");
+                      return true;
+                    }
+                    return false;
+                  }}
+                />
+              )}
+              {fields.length > 0 && (
+                <div className="assist-panel">
+                  <b>识别到 {fields.length} 处可单独处理的内容</b>
+                  <p>
+                    {Array.from(new Set(fields.map((f) => f.label))).join("、")}
+                    。仅用纯色覆盖这些字段，其余内容需要手动核对。
+                  </p>
+                  <button
+                    disabled={busy || original}
+                    onClick={() => assist(active, "smart")}
+                  >
+                    <ScanLine />
+                    智能局部遮挡
+                  </button>
+                </div>
+              )}
+              {active.reference && (
+                <div className="assist-panel">
+                  <b>匹配原图 · {targetName(t, active.reference)}</b>
+                  <p>
+                    {active.stale
+                      ? "原图已修改，请重新处理这处副本。"
+                      : active.mask_parts
+                        ? "已同步 " +
+                          active.mask_parts.length +
+                          " 个区域，请放大检查边缘。"
+                        : "同步原图的示意图和遮挡位置。其他遮挡转换为纯色，请核对浮层与边缘。"}
+                  </p>
+                  <button
+                    disabled={busy || original || !active.can_sync}
+                    onClick={() => assist(active, "sync")}
+                  >
+                    同步原图遮挡
+                  </button>
+                  <button
+                    className="text-button"
+                    onClick={() => showTarget(active.reference!)}
+                  >
+                    查看原图所在页
+                  </button>
+                </div>
+              )}
+              {active.decision !== "PENDING" && firstPending && (
+                <button
+                  className="text-button next-risk"
+                  onClick={() =>
+                    pick(
+                      (active.reference && pendingReplicas[0]) || firstPending,
+                      true,
+                    )
+                  }
+                >
+                  继续下一项 <ArrowRight />
+                </button>
+              )}
+              {active.box && !active.mask_parts && (
                 <div className="style-row" role="group" aria-label="遮挡样式">
                   <span>遮挡样式</span>
                   {(
@@ -450,7 +687,9 @@ export function Review({
                       ["solid", "纯色块"],
                     ] as const
                   ).map(([styleKey, styleLabel]) => {
-                    const currentStyle = active.mask_style || "solid";
+                    const currentStyle = active.art
+                      ? "illustration"
+                      : active.mask_style || "solid";
                     return (
                       <button
                         key={styleKey}
@@ -501,7 +740,13 @@ export function Review({
                     onClick={() => change(active, "MASK")}
                   >
                     <ScanLine />
-                    {active.target === "TEXT" ? "隐藏这段文字" : "遮挡此处"}
+                    {active.target === "TEXT"
+                      ? "隐藏这段文字"
+                      : active.art
+                        ? "改用纯色块"
+                        : active.reference || active.children?.length
+                          ? "整块遮挡"
+                          : "遮挡此处"}
                   </button>
                   <button
                     disabled={busy}
@@ -536,7 +781,9 @@ export function Review({
                     ? "所有风险项均已处理"
                     : gaps.length
                       ? "已完成的检查未发现候选"
-                      : "本次检查未发现风险"}
+                      : t.rules.length
+                        ? "请核对平台提示"
+                        : "本次检查未发现风险"}
               </h3>
               {firstPending && (
                 <button onClick={() => pick(firstPending, true)}>
@@ -748,16 +995,41 @@ export function Review({
       {modal === "confirm" && (
         <Modal title="确认导出范围" close={() => setModal("")}>
           <p>
+            {t.media.some((m) => m.reference) && (
+              <>
+                已排除
+                {t.media
+                  .filter((m) => m.reference)
+                  .map((m) => targetName(t, m.id))
+                  .join("、")}
+                （仅参考）。
+              </>
+            )}
             将生成{" "}
             {[
-              ...(t.media.length ? [t.media.length + " 张 PNG 副本"] : []),
+              ...(t.media.length
+                ? [t.media.filter((m) => !m.reference).length + " 张 PNG 副本"]
+                : []),
               ...(t.text ? ["1 份脱敏正文"] : []),
             ].join("及")}
             ，全部通过复检后可下载。
           </p>
+          {!!t.rules.length && (
+            <details className="policy-confirm" open>
+              <summary>平台提示 · {platforms[t.intent.platform]}</summary>
+              {t.rules.map((r) => (
+                <p key={r.id}>
+                  <b>
+                    {targetName(t, r.target)} · {r.title}　
+                  </b>
+                  {r.evidence.join("、")}。{r.advice}
+                </p>
+              ))}
+            </details>
+          )}
           {t.acks.length > 0 && (
             <div className="ack-list">
-              <strong>逐项确认保留决定与检测缺口</strong>
+              <strong>逐项确认保留内容、局部处理、规则提示与检测缺口</strong>
               {t.acks.map((a) => (
                 <label key={a.id} className="check">
                   <input

@@ -27,10 +27,12 @@ export function Canvas(p: Props) {
   const host = useRef<HTMLDivElement>(null),
     live = useRef(p);
   live.current = p;
+  const designs = useRef(new Map<string, HTMLImageElement>());
   const stageRef = useRef<Konva.Stage | null>(null),
     groupRef = useRef<Konva.Group | null>(null),
     imageRef = useRef<HTMLImageElement | null>(null);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [showMarks, setShowMarks] = useState<boolean | null>(null);
   const [mode, setMode] = useState("inspect"),
     [zoom, setZoom] = useState(1),
     [pan, setPan] = useState({ x: 0, y: 0 });
@@ -48,7 +50,16 @@ export function Canvas(p: Props) {
     y: (size.h - m.height * factor) / 2 + pan.y,
   };
   const fs = t.findings.filter((f) => f.target === m.id && f.box);
+  const pendingOnImage = fs.some((f) => f.decision === "PENDING");
+  const hasArt = fs.some((f) => f.art || f.part_art?.some(Boolean));
+  const inspect = mode === "inspect" || mode === "pan";
+  const clean =
+    !original && inspect && !(showMarks ?? (pendingOnImage || !hasArt));
   const chosen = fs.find((f) => f.id === selected);
+  useEffect(() => {
+    // Undo and a changed source can reopen a previously finished image.
+    if (pendingOnImage) setShowMarks(null);
+  }, [pendingOnImage]);
   function reset() {
     setZoom(1);
     setPan({ x: 0, y: 0 });
@@ -71,7 +82,7 @@ export function Canvas(p: Props) {
     setToolsOpen(false);
     const [x, y, r, b] = chosen.box;
     const z = Math.min(
-      2.35,
+      5,
       Math.max(
         1,
         Math.min(
@@ -141,70 +152,85 @@ export function Canvas(p: Props) {
       clamp(rect.x() + rect.width() * rect.scaleX(), m.width),
       clamp(rect.y() + rect.height() * rect.scaleY(), m.height),
     ];
+    const overlays: { key: string; box: Box; area: number }[] = [];
     if (!original)
-      for (const f of fs) {
+      for (const f of [...fs].sort(
+        (a, b) =>
+          Number(a.mask_style === "solid") - Number(b.mask_style === "solid"),
+      )) {
         const [x, y, r, b] = f.box!;
         if (f.decision === "MASK" && f.mask_box) {
-          const [l, top, right, bot] = f.mask_box;
-          const bw = right - l;
-          const bh = bot - top;
-          const style = f.mask_style || "solid";
-          const imgEl = imageRef.current;
-          if (
-            (style === "mosaic" || style === "blur") &&
-            imgEl?.complete &&
-            imgEl.naturalWidth > 0 &&
-            bw > 0 &&
-            bh > 0
-          ) {
-            const tile = document.createElement("canvas");
-            if (style === "mosaic") {
-              const block = Math.max(8, Math.min(28, Math.floor(Math.min(bw, bh) / 6)));
-              tile.width = Math.max(2, Math.round(bw / block));
-              tile.height = Math.max(2, Math.round(bh / block));
-              tile
-                .getContext("2d")
-                ?.drawImage(imgEl, l, top, bw, bh, 0, 0, tile.width, tile.height);
-            } else {
-              tile.width = bw;
-              tile.height = bh;
-              const tctx = tile.getContext("2d");
-              if (tctx) {
-                const shift = Math.max(8, Math.min(48, Math.round(bw / 5)));
-                tctx.filter = "blur(4px)";
-                tctx.globalAlpha = 0.28;
-                for (let k = -3; k <= 3; k++) {
-                  const dx = Math.round((k * shift) / 3);
-                  tctx.drawImage(imgEl, l, top, bw, bh, dx, 0, bw, bh);
+          for (const [index, box] of (f.mask_parts ?? [f.mask_box]).entries()) {
+            const [l, top, right, bot] = box;
+            const bw = right - l;
+            const bh = bot - top;
+            const style = f.mask_style || "solid";
+            const imgEl = imageRef.current;
+            if (
+              (style === "mosaic" || style === "blur") &&
+              imgEl?.complete &&
+              imgEl.naturalWidth > 0 &&
+              bw > 0 &&
+              bh > 0
+            ) {
+              const tile = document.createElement("canvas");
+              if (style === "mosaic") {
+                const block = Math.max(
+                  8,
+                  Math.min(28, Math.floor(Math.min(bw, bh) / 6)),
+                );
+                tile.width = Math.max(2, Math.round(bw / block));
+                tile.height = Math.max(2, Math.round(bh / block));
+                tile
+                  .getContext("2d")
+                  ?.drawImage(
+                    imgEl,
+                    l,
+                    top,
+                    bw,
+                    bh,
+                    0,
+                    0,
+                    tile.width,
+                    tile.height,
+                  );
+              } else {
+                tile.width = bw;
+                tile.height = bh;
+                const tctx = tile.getContext("2d");
+                if (tctx) {
+                  const shift = Math.max(8, Math.min(48, Math.round(bw / 5)));
+                  tctx.filter = "blur(4px)";
+                  tctx.globalAlpha = 0.28;
+                  for (let k = -3; k <= 3; k++) {
+                    const dx = Math.round((k * shift) / 3);
+                    tctx.drawImage(imgEl, l, top, bw, bh, dx, 0, bw, bh);
+                  }
+                  tctx.globalAlpha = 1;
+                  tctx.filter = "none";
                 }
-                tctx.globalAlpha = 1;
-                tctx.filter = "none";
               }
+              marks.add(
+                new Konva.Shape({
+                  listening: false,
+                  sceneFunc: (ctx) => {
+                    ctx.save();
+                    ctx.imageSmoothingEnabled = style !== "mosaic";
+                    ctx.drawImage(tile, l, top, bw, bh);
+                    ctx.restore();
+                  },
+                }),
+              );
+            } else {
+              overlays.push({
+                key: f.part_art?.[index] ?? f.art ?? "",
+                box,
+                area: bw * bh,
+              });
             }
-            marks.add(
-              new Konva.Shape({
-                listening: false,
-                sceneFunc: (ctx) => {
-                  ctx.save();
-                  ctx.imageSmoothingEnabled = style !== "mosaic";
-                  ctx.drawImage(tile, l, top, bw, bh);
-                  ctx.restore();
-                },
-              }),
-            );
-          } else {
-            marks.add(
-              new Konva.Rect({
-                x: l,
-                y: top,
-                width: bw,
-                height: bh,
-                fill: "#212d28",
-                listening: false,
-              }),
-            );
           }
         }
+        if (clean) continue;
         const active = f.id === selected;
         const rect = new Konva.Rect({
           x,
@@ -224,6 +250,7 @@ export function Canvas(p: Props) {
           listening: mode === "edit" || mode === "inspect",
         });
         marks.add(rect);
+        if (f.reference || f.children?.length) rect.moveToBottom();
         rect.on("click tap", () => live.current.pick(f));
         rect.on("dragend transformend", () => {
           const box = bounds(rect);
@@ -254,6 +281,32 @@ export function Canvas(p: Props) {
       const q = g.getRelativePointerPosition()!;
       return { x: clamp(q.x, m.width), y: clamp(q.y, m.height) };
     }
+    // Keep selection outlines and handles above overlapping document masks.
+    for (const {
+      key,
+      box: [x, y, r, b],
+    } of overlays.sort(
+      (a, b) => Number(!a.key) - Number(!b.key) || a.area - b.area,
+    )) {
+      const bounds = { x, y, width: r - x, height: b - y, listening: false };
+      const path = base(t) + "/art/" + key;
+      let image = designs.current.get(path);
+      if (key && !image) {
+        image = new Image();
+        image.onload = () => setImgVersion((v) => v + 1);
+        image.onerror = () => setLoadError(true);
+        designs.current.set(path, image);
+        image.src = path;
+      }
+      if (image?.complete && image.naturalWidth > 0)
+        marks.add(new Konva.Image({ ...bounds, image }));
+      else
+        marks.add(
+          new Konva.Rect({ ...bounds, fill: key ? "#e2e7ef" : "#212d28" }),
+        );
+    }
+    marks.find(".hit").forEach((node) => node.moveToTop());
+    marks.find("Transformer").forEach((node) => node.moveToTop());
     stage.on("pointerdown.edit", (ev) => {
       if (mode === "pan" || (mode === "inspect" && ev.target === stage)) {
         dragStart = stage.getPointerPosition();
@@ -303,6 +356,7 @@ export function Canvas(p: Props) {
         if (b[2] > b[0] && b[3] > b[1]) {
           submit("add", "", b);
           setMode("inspect");
+          setShowMarks(true);
         }
       }
     }
@@ -331,7 +385,18 @@ export function Canvas(p: Props) {
       stage.off(".edit");
       marks.destroy();
     };
-  }, [m.id, size, zoom, pan, mode, original, selected, t.revision, imgVersion]);
+  }, [
+    m.id,
+    size,
+    zoom,
+    pan,
+    mode,
+    original,
+    selected,
+    t.revision,
+    imgVersion,
+    clean,
+  ]);
   const hist = t.history[m.id] || [false, false];
   return (
     <>
@@ -360,6 +425,11 @@ export function Canvas(p: Props) {
           <SlidersHorizontal />
           调整画布
         </button>
+        {fs.length > 0 && !original && inspect && (
+          <button aria-pressed={clean} onClick={() => setShowMarks(clean)}>
+            {clean ? "显示复核框" : "隐藏复核框"}
+          </button>
+        )}
         {hist[0] && (
           <button
             className="push"
@@ -410,7 +480,7 @@ export function Canvas(p: Props) {
         </div>
       )}
       <div
-        className={"canvas-host " + mode}
+        className={"canvas-host " + mode + (hasArt ? " with-art" : "")}
         ref={host}
         aria-label="隐私复核画布"
       />

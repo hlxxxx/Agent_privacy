@@ -16,7 +16,9 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import Field, ValidationError
 from starlette.datastructures import UploadFile
-from . import engine as e
+from . import engine as e, illustrations as art, design_api
+from fastapi.responses import Response
+from . import association as links
 from .detectors import normalize
 from .domain import Intent, META, Strict, finding, inherit_text, uid
 from .store import Store, Task, remove_tree
@@ -30,6 +32,11 @@ class Review(Strict):
     revision: int
     action: Literal[
         "decision",
+        "smart",
+        "illustrate",
+        "illustrate_all",
+        "sync",
+        "reference",
         "add",
         "box",
         "style",
@@ -48,6 +55,8 @@ class Review(Strict):
     mask_style: Literal["solid", "mosaic", "blur"] | None = None
     box: list[int] | None = Field(default=None, min_length=4, max_length=4)
     original: bool = False
+    design: str = Field(default="", max_length=64)
+    reference: bool = False
     category: str = ""
     text: str = Field(default="", max_length=4000)
     intent: Intent | None = None
@@ -226,6 +235,10 @@ def create_app(data_dir=None):
                             sha256=sha256(data).hexdigest(),
                         )
                     )
+                if new and all(m.get("reference") for m in new):
+                    e.conflict(
+                        "剩余图片均为仅参考，请返回复核页取消仅参考或添加要导出的图片"
+                    )
                 if rescan:
                     if (
                         app.state.s.tasks.get(t.id) is not t
@@ -310,6 +323,67 @@ def create_app(data_dir=None):
             )
         return StreamingResponse(chunks(), media_type=media_type, headers=headers)
 
+    @app.get("/v1/tasks/{tid}/prompts/{kind}")
+    async def prompts(tid: str, kind: str):
+        await task(tid)
+        if kind not in art.KINDS:
+            raise HTTPException(404, "未知类别")
+        return design_api.prompts(kind)
+
+    @app.post("/v1/tasks/{tid}/generate")
+    async def generate(tid: str, p: design_api.Generate):
+        t = await task(tid)
+        e.ensure_edit(t, p.revision)
+        f = next(
+            (
+                v
+                for v in t.findings
+                if v["id"] == p.id and v["box"] and not v.get("reference")
+            ),
+            None,
+        )
+        if not f or t.original_view:
+            raise HTTPException(422, "请选择有效的替换区域")
+        kind = art.kind(f)
+        if p.prompt != design_api.prompts(kind)[p.mode]:
+            raise HTTPException(422, "请重新核对发送内容")
+        if t.generating or len(t.designs) >= 24:
+            e.conflict("请等待本次生成结束，单次任务最多保存 24 个方案")
+        t.generating = True
+        start = time.monotonic()
+        result = "FAILED"
+        try:
+            img = await asyncio.to_thread(design_api.generate, kind, p)
+            await task(tid)
+            e.ensure_edit(t, p.revision)
+            key = art.save_design(t.path, img)
+            t.designs[key] = kind
+            result = "OK"
+            return {"key": key}
+        except HTTPException:
+            raise
+        except Exception:
+            raise HTTPException(
+                502, "生成失败，请核对地址、模型、密钥及响应格式。仍可使用本地示意图。"
+            ) from None
+        finally:
+            t.generating = False
+            app.state.s.audit(
+                t,
+                "design." + p.mode,
+                result,
+                int(1000 * (time.monotonic() - start)),
+                external=1,
+            )
+
+    @app.get("/v1/tasks/{tid}/art/{key}")
+    async def design(tid: str, key: str):
+        t = await task(tid)
+        try:
+            return Response(art.encoded(art.load(t.path, key)), media_type="image/png")
+        except (ValueError, OSError):
+            raise HTTPException(404, "找不到示意图") from None
+
     @app.get("/v1/tasks/{tid}/media/{mid}")
     async def media(tid: str, mid: str, original: bool = False):
         t = await task(tid)
@@ -343,6 +417,15 @@ def create_app(data_dir=None):
             if not p.intent or p.intent.scene != t.intent.scene:
                 e.conflict("变更场景后需重新扫描")
             t.intent = p.intent
+        elif act == "reference":
+            item = next((m for m in t.media if m["id"] == target), None)
+            if not item:
+                raise HTTPException(422, "请选择一张图片")
+            if p.reference and not any(
+                m["id"] != target and not m.get("reference") for m in t.media
+            ):
+                e.conflict("请至少保留一张要导出的图片")
+            item["reference"] = p.reference
         elif act == "resume":
             t.original_view = False
         elif act == "preview":
@@ -399,8 +482,63 @@ def create_app(data_dir=None):
                 raise HTTPException(422, "此项没有选框")
             if act == "delete" and f["category"] != "manual":
                 raise HTTPException(422, "请指定保留或误报")
+            if act in {"illustrate", "illustrate_all"}:
+                if not m or not f["box"] or f.get("reference"):
+                    raise HTTPException(422, "请在原图上选择替换范围")
+                group = [f]
+                if act == "illustrate_all":
+                    group = [
+                        v
+                        for v in t.findings
+                        if v["target"] == target
+                        and v["category"] in art.DOCUMENTS
+                        and v["decision"] == "PENDING"
+                    ]
+                    if not group or p.design:
+                        raise HTTPException(422, "没有可批量替换的文档缩略图")
+                if p.design:
+                    if p.design not in t.designs or t.designs[p.design] != art.kind(f):
+                        raise HTTPException(422, "请重新生成匹配的示意图")
+                    try:
+                        art.load(t.path, p.design)
+                    except (ValueError, OSError):
+                        raise HTTPException(422, "示意图不可用，请重新生成") from None
+            if act == "smart":
+                fields = links.children(t.findings, f)
+                if not fields or not any(v["decision"] == "PENDING" for v in fields):
+                    raise HTTPException(422, "当前区域没有待处理的局部字段")
+            if act == "sync":
+                if not f.get("reference") or not (parts := links.project(t, f)):
+                    raise HTTPException(422, "请先在原图处理需要同步的内容")
+            if act == "style" and "parts" in f:
+                raise HTTPException(422, "同步遮挡只使用纯色块")
             e.checkpoint(t, target)
-            if act == "add":
+            if act == "sync":
+                f.update(
+                    decision="MASK",
+                    parts=[r for r, _ in parts],
+                    part_art=[key for _, key in parts],
+                    mask_style="solid",
+                )
+            elif act in {"illustrate", "illustrate_all"}:
+                for item in group:
+                    item.update(
+                        decision="MASK",
+                        mask_style="solid",
+                        art=p.design or art.kind(item),
+                    )
+                    for child in links.children(t.findings, item):
+                        if child["decision"] == "PENDING":
+                            child.update(
+                                decision="MASK", mask_style="solid", art=art.kind(child)
+                            )
+            elif act == "smart":
+                f.pop("art", None)
+                f["decision"] = "PARTIAL"
+                for field in fields:
+                    if field["decision"] == "PENDING":
+                        field.update(decision="MASK", mask_style="solid")
+            elif act == "add":
                 t.findings.append(
                     finding(
                         "manual",
@@ -410,12 +548,20 @@ def create_app(data_dir=None):
                     )
                 )
             elif act == "box":
+                if "parts" in f or f["decision"] == "PARTIAL":
+                    f.pop("parts", None)
+                    f.pop("part_art", None)
+                    f["decision"] = "PENDING"
                 f["box"] = p.box
             elif act == "style":
+                f.pop("art", None)
                 f["mask_style"] = p.mask_style
             elif act == "delete":
                 t.findings.remove(f)
             elif act == "decision":
+                f.pop("parts", None)
+                f.pop("part_art", None)
+                f.pop("art", None)
                 f["decision"] = p.decision
             elif act == "bulk":
                 for v in matches:
@@ -439,6 +585,18 @@ def create_app(data_dir=None):
             raise
         app.state.s.audit(t, "export.token", "VALID")
         return e.view(t)
+
+    @app.get("/v1/tasks/{tid}/report")
+    async def report(tid: str):
+        t = await task(tid)
+        if t.state != "EXPORTED":
+            e.conflict("复检通过后才能下载报告")
+        return task_file(
+            t,
+            t.path / "exports" / "隐私检查报告.html",
+            "text/html; charset=utf-8",
+            attachment=True,
+        )
 
     @app.get("/v1/tasks/{tid}/downloads/{name}")
     async def download(tid: str, name: str):

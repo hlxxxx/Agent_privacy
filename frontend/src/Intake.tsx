@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import { Modal, Settings } from "./components";
 import { CropModal } from "./CropModal";
-import { scenes, type DraftFile, type Intent } from "./types";
+import { platforms, scenes, type DraftFile, type Intent } from "./types";
 
 type Props = {
   files: DraftFile[];
@@ -75,6 +75,7 @@ export function Intake(p: Props) {
   const chars = Array.from(p.text.trim()).length;
   const material = Boolean(p.files.length || chars);
   const hasPrefs =
+    p.intent.platform !== "none" ||
     p.intent.scope !== "default" ||
     p.intent.focus.length > 0 ||
     !!p.intent.note.trim();
@@ -178,6 +179,11 @@ export function Intake(p: Props) {
           >
             <SlidersHorizontal />
             {scenes[p.intent.scene]}
+            {p.intent.platform !== "none" && (
+              <span className="picked-platform">
+                · {platforms[p.intent.platform]}
+              </span>
+            )}
             {hasPrefs && <i />}
           </button>
         </div>
@@ -303,6 +309,11 @@ export function Intake(p: Props) {
             </small>
           </div>
         )}
+        {p.files.length > 1 && (
+          <p className="association-tip">
+            将检查图片间的重复画面。复核时可把原图设为仅参考。
+          </p>
+        )}
         <div className="composer-foot">
           <div className="input-status" role="status">
             {fileError ? (
@@ -332,7 +343,7 @@ export function Intake(p: Props) {
             ) : (
               <>
                 <LockKeyhole />
-                仅在本机处理
+                扫描在本机完成
               </>
             )}
           </div>
@@ -346,6 +357,48 @@ export function Intake(p: Props) {
           </button>
         </div>
       </section>
+      {!p.editing && (
+        <div
+          className="platform-strip"
+          role="group"
+          aria-label="快速选择发布平台"
+        >
+          <span>分享渠道</span>
+          {Object.entries(platforms)
+            .filter(([k]) =>
+              [
+                "none",
+                "moments",
+                "xhs",
+                "douyin",
+                "weibo",
+                p.intent.platform,
+              ].includes(k),
+            )
+            .map(([k, l]) => (
+              <button
+                key={k}
+                aria-pressed={p.intent.platform === k}
+                onClick={() =>
+                  p.setIntent({
+                    ...p.intent,
+                    platform: k as Intent["platform"],
+                  })
+                }
+              >
+                {l}
+              </button>
+            ))}
+          <button
+            onClick={() => {
+              setDraft(p.intent);
+              showSettings(true);
+            }}
+          >
+            更多渠道 <ChevronRight size={12} />
+          </button>
+        </div>
+      )}
       {!material && !p.editing && (
         <button disabled={p.busy} className="demo-strip" onClick={p.demo}>
           <span className="demo-icon">
@@ -382,14 +435,16 @@ export function Intake(p: Props) {
           </div>
         </Modal>
       )}
-      {previewIndex !== null && p.files[previewIndex] && !p.files[previewIndex].error && (
-        <CropModal
-          draft={p.files[previewIndex]}
-          onApply={(file) => p.crop(previewIndex, file)}
-          onRestore={() => p.restore(previewIndex)}
-          close={() => setPreviewIndex(null)}
-        />
-      )}
+      {previewIndex !== null &&
+        p.files[previewIndex] &&
+        !p.files[previewIndex].error && (
+          <CropModal
+            draft={p.files[previewIndex]}
+            onApply={(file) => p.crop(previewIndex, file)}
+            onRestore={() => p.restore(previewIndex)}
+            close={() => setPreviewIndex(null)}
+          />
+        )}
     </div>
   );
 }

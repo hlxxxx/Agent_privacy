@@ -1,11 +1,32 @@
 export type Scene = "general" | "chat" | "travel" | "event";
+export const platforms = {
+  none: "通用检查",
+  wechat: "微信聊天",
+  moments: "微信朋友圈",
+  xhs: "小红书",
+  douyin: "抖音",
+  weibo: "微博",
+  bili: "哔哩哔哩",
+  article: "公众号",
+  team: "工作群与邮件",
+  ocean: "巨量广告",
+  other: "其他平台",
+};
+export type Platform = keyof typeof platforms;
 export type Intent = {
+  platform: Platform;
   scene: Scene;
-  scope: "default" | "limited" | "public";
+  scope: "private" | "default" | "limited" | "public";
   focus: string[];
   note: string;
 };
-export type Media = { id: string; name: string; width: number; height: number };
+export type Media = {
+  reference?: boolean;
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+};
 export type Box = [number, number, number, number];
 export type MaskStyle = "solid" | "mosaic" | "blur";
 export type Finding = {
@@ -15,6 +36,14 @@ export type Finding = {
   group: string;
   box: Box | null;
   mask_box?: Box;
+  mask_parts?: Box[];
+  kind?: string;
+  art?: string;
+  part_art?: string[];
+  reference?: string;
+  can_sync?: boolean;
+  stale?: boolean;
+  children?: string[];
   mask_style?: MaskStyle;
   span: [number, number] | null;
   target: string;
@@ -36,6 +65,18 @@ export type Task = {
   intent: Intent;
   media: Media[];
   findings: Finding[];
+  sharing_tip?: string;
+  rules: {
+    id: string;
+    target: string;
+    source: string;
+    title: string;
+    advice: string;
+    url: string;
+    reviewed: string;
+    evidence: string[];
+    related: string[];
+  }[];
   coverage: {
     target: string;
     tool: string;
@@ -71,12 +112,14 @@ export type DraftFile = {
 };
 export const defaults: Intent = {
   scene: "general",
+  platform: "none",
   scope: "default",
   focus: [],
   note: "",
 };
 export const decisions: Record<string, string> = {
   PENDING: "待处理",
+  PARTIAL: "局部复核",
   MASK: "已处理",
   KEEP: "已保留",
   FALSE_POSITIVE: "已标误报",
@@ -88,7 +131,10 @@ export const scenes: Record<Scene, string> = {
   event: "活动物料",
 };
 export const focusLabels: Record<string, string> = {
-  contacts: "联系方式与证件",
+  contacts: "联系方式",
+  documents: "证件信息",
+  finance: "财务信息",
+  business: "商业信息",
   people: "头像与人脸",
   location: "位置",
 };

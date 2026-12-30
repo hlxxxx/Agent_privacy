@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, lazy, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import {
   ArrowRight,
@@ -20,6 +20,7 @@ import {
   ApiError,
   base,
   defaults,
+  platforms,
   scenes,
   targetName,
   type DraftFile,
@@ -28,7 +29,9 @@ import {
 } from "./types";
 import { Brand, Feedback, Modal, Steps } from "./components";
 import { Intake } from "./Intake";
-import { Review } from "./Review";
+const Review = lazy(() =>
+  import("./Review").then((mod) => ({ default: mod.Review })),
+);
 import { example } from "./example";
 import "./style.css";
 
@@ -292,7 +295,11 @@ function App() {
     await run(async () => {
       const f = await example();
       const text = "周末一起徒步，联系小林 13800138000 确认集合地点。";
-      const scene: Intent = { ...defaults, scene: "chat" };
+      const scene: Intent = {
+        ...defaults,
+        platform: intent.platform,
+        scene: "chat",
+      };
       const url = URL.createObjectURL(f);
       urls.current.add(url);
       const drafts = [{ key: crypto.randomUUID(), file: f, name: f.name, url }];
@@ -598,6 +605,11 @@ function App() {
                   </span>
                   <h1>脱敏副本已就绪</h1>
                   <p>已通过复检，可以下载或复制。</p>
+                  {task.media.some((m) => m.reference) && (
+                    <p className="hint">
+                      仅参考的图片已排除，导出图按剩余顺序编号。
+                    </p>
+                  )}
                   <div className="output-panel">
                     {task.files.map((n) => (
                       <div className="result-file" key={n}>
@@ -644,6 +656,26 @@ function App() {
                       )}
                     </div>
                   </div>
+                  <div className="report-row">
+                    <div>
+                      <b>隐私检查报告</b>
+                      <small>
+                        {task.intent.platform !== "none"
+                          ? platforms[task.intent.platform] + " · "
+                          : ""}
+                        {task.findings.length} 个复核项 ·
+                        不含原图与原文，可打印为 PDF
+                      </small>
+                    </div>
+                    <a
+                      className="button"
+                      href={base(task) + "/report"}
+                      download="隐私检查报告.html"
+                    >
+                      <Download />
+                      下载报告
+                    </a>
+                  </div>
                   <details className="result-summary">
                     <summary>
                       查看复检摘要 <ChevronRight />
@@ -684,25 +716,27 @@ function App() {
               </>
             ) : (
               task && (
-                <Review
-                  t={task}
-                  busy={busy}
-                  edit={edit}
-                  approve={approve}
-                  retry={(target, tool) =>
-                    run(async () =>
-                      remember(
-                        await api<Task>(base(task) + "/retry", "POST", {
-                          target,
-                          tool,
-                          revision: task.revision,
-                        }),
-                      ),
-                    )
-                  }
-                  materials={openMaterials}
-                  feedback={() => setModal("feedback")}
-                />
+                <Suspense fallback={<p role="status">正在加载复核画布…</p>}>
+                  <Review
+                    t={task}
+                    busy={busy}
+                    edit={edit}
+                    approve={approve}
+                    retry={(target, tool) =>
+                      run(async () =>
+                        remember(
+                          await api<Task>(base(task) + "/retry", "POST", {
+                            target,
+                            tool,
+                            revision: task.revision,
+                          }),
+                        ),
+                      )
+                    }
+                    materials={openMaterials}
+                    feedback={() => setModal("feedback")}
+                  />
+                </Suspense>
               )
             )}
           </>
@@ -728,19 +762,19 @@ function App() {
               <b>添加素材</b>
               <p>
                 粘贴最多 4000 字正文，或添加最多 3
-                张图片。点「体验示例」即可直接开始一次检查。
+                张图片。默认通用检查，可按渠道查看分享建议。将原图和含它的截图一起添加，可以查找重复画面。
               </p>
             </li>
             <li>
               <b>复核候选</b>
               <p>
-                点击风险卡定位，决定遮挡、替换、保留或标为误报。图片可以手动补框，正文可以重新编辑。
+                点击风险卡定位，决定遮挡、替换、保留或标为误报。证件或账单可只遮挡识别出的字段。先处理原图，再到嵌套图片同步遮挡，放大核对每处副本。
               </p>
             </li>
             <li>
               <b>导出副本</b>
               <p>
-                逐项确认高风险保留与检测缺口，待整批复检通过后下载。临时素材在一小时后自动清理。
+                仅参考的图片不导出。核对保留项、规则与缺口，复检通过后可单独下载检查报告。临时素材在一小时后自动清理。
               </p>
             </li>
           </ol>

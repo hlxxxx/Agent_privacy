@@ -33,6 +33,8 @@ class Task:
     intent: Intent = field(default_factory=Intent)
     media: list = field(default_factory=list)
     findings: list = field(default_factory=list)
+    designs: dict = field(default_factory=dict)
+    generating: bool = False
     coverage: list = field(default_factory=list)
     blocks: dict = field(default_factory=dict)
     history: dict = field(default_factory=dict)
@@ -54,7 +56,11 @@ class Task:
     @property
     def input_hash(self):
         return digest(
-            [self.text, self.intent.model_dump(), [m["sha256"] for m in self.media]]
+            [
+                self.text,
+                self.intent.model_dump(),
+                [(m["sha256"], m.get("reference", False)) for m in self.media],
+            ]
         )
 
 
@@ -78,9 +84,9 @@ class Store:
         self.worker = Worker()
         self.provider = ModelProvider()
 
-    def audit(self, t, event, status, ms=0):
+    def audit(self, t, event, status, ms=0, external=0):
         self.db.execute(
-            "insert into audit values (?,?,?,?,?,?,0)",
+            "insert into audit values (?,?,?,?,?,?,?)",
             (
                 time.time(),
                 t.id,
@@ -88,6 +94,7 @@ class Store:
                 status,
                 int(ms),
                 "local" if t.theme else "basic",
+                external,
             ),
         )
         self.db.commit()

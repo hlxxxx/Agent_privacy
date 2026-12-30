@@ -5,6 +5,9 @@ import time
 from fastapi import HTTPException
 from .domain import BASE, TOOLS, describe, digest, expanded, intersects, scan_text
 from .store import remove_tree
+from .report import inspection_report
+from .illustrations import kind
+from . import association as links, policies
 
 
 def conflict(msg):
@@ -53,6 +56,34 @@ def gate(t):
         for c in t.coverage
         if c["status"] != "OK"
     )
+    for rule in policies.checks(t):
+        ack.append(
+            {
+                "id": rule["id"],
+                "label": name_of(t, rule["target"]) + " · 已核对" + rule["title"],
+            }
+        )
+    for f in t.findings:
+        if f.get("art") and len(f["art"]) == 64:
+            ack.append(
+                dict(
+                    id="art-" + f["id"],
+                    label=name_of(t, f["target"])
+                    + " · "
+                    + f["label"]
+                    + " · 已核对生成示意图的内容及替换范围",
+                )
+            )
+        if f["decision"] == "PARTIAL" or "parts" in f:
+            ack.append(
+                {
+                    "id": "local-" + f["id"],
+                    "label": name_of(t, f["target"])
+                    + " · "
+                    + f["label"]
+                    + " · 已放大核对局部遮挡与剩余内容",
+                }
+            )
     return block, ack
 
 
@@ -64,10 +95,20 @@ def view(t):
         visible = {
             k: v
             for k, v in f.items()
-            if k not in {"original_box", "source", "value_digest", "characters"}
+            if k
+            not in {"original_box", "source", "value_digest", "characters", "parts"}
         }
         if f["box"]:
+            visible["kind"] = kind(f)
             visible["mask_box"] = expanded(f["box"], *sizes[f["target"]])
+            if f["category"] in links.CONTAINERS:
+                visible["children"] = [v["id"] for v in links.children(t.findings, f)]
+            if f.get("reference"):
+                visible["can_sync"] = bool(links.project(t, f))
+                if "parts" in f:
+                    visible["mask_parts"] = links.rectangles(f, *sizes[f["target"]])
+                    if links.stale(t, f):
+                        visible.update(decision="PENDING", stale=True)
         fs.append({**visible, **describe(f, t.intent)})
     return dict(
         id=t.id,
@@ -79,6 +120,8 @@ def view(t):
         original_view=t.original_view,
         media=[{k: v for k, v in m.items() if k != "sha256"} for m in t.media],
         findings=fs,
+        rules=policies.checks(t),
+        sharing_tip=policies.TIPS.get(t.intent.platform),
         coverage=t.coverage,
         blocked=block,
         acks=ack,
@@ -139,6 +182,8 @@ async def check(store, t, target, tool):
         + TOOLS[tool]
     )
     blocks = t.blocks.get(target, [])
+    if tool == "visual.links":
+        blocks = [m["id"] for m in t.media if m["id"] != target]
     if target == "TEXT":
         try:
             status, out = "OK", scan_text(t.text)
@@ -176,7 +221,14 @@ async def check(store, t, target, tool):
         if tool == "ocr.detect":
             t.blocks[target] = out
         else:
-            t.findings.extend({**f, "source": tool} for f in out)
+            detected = [{**f, "source": tool} for f in out]
+            if (
+                tool in {"visual.documents", "pii.scan", "visual.face"}
+                and target != "TEXT"
+            ):
+                links.merge_detections(t.findings, detected)
+            else:
+                t.findings.extend(detected)
     store.audit(t, tool, status, elapsed)
 
 
@@ -192,8 +244,11 @@ async def scan(store, t, retry=None):
                 and coverage(t, target, "ocr.detect")["status"] != "OK"
             ):
                 plan.insert(0, (target, "ocr.detect"))
-            if tool == "ocr.detect":
-                plan.append((target, "pii.scan"))
+            if any(op == "ocr.detect" for _, op in plan):
+                if tool == "ocr.detect":
+                    plan.append((target, "pii.scan"))
+                # If OCR was unavailable, run its dependent layout analysis on retry too.
+                plan.append((target, "visual.documents"))
                 if (
                     t.intent.scene == "chat"
                     and (coverage(t, target, "layout.chat_candidates") or {}).get(
@@ -208,12 +263,16 @@ async def scan(store, t, retry=None):
                 for m in t.media
                 for tool in (
                     *BASE,
+                    "visual.documents",
+                    *(["visual.links"] if len(t.media) > 1 else []),
                     *(["layout.chat_candidates"] if t.intent.scene == "chat" else []),
                 )
             ]
             if t.text:
                 plan.insert(0, ("TEXT", "pii.scan"))
         for target, tool in plan:
+            if tool == "visual.documents" and target not in t.blocks:
+                continue
             if retry and (coverage(t, target, tool) or {}).get("status") == "OK":
                 continue
             await check(store, t, target, tool)
@@ -253,14 +312,22 @@ async def scan(store, t, retry=None):
                         and (
                             f["category"] == hit["category"]
                             or (
-                                max(0, min(box[2], f["box"][2]) - max(box[0], f["box"][0]))
-                                * max(0, min(box[3], f["box"][3]) - max(box[1], f["box"][1]))
+                                max(
+                                    0,
+                                    min(box[2], f["box"][2]) - max(box[0], f["box"][0]),
+                                )
+                                * max(
+                                    0,
+                                    min(box[3], f["box"][3]) - max(box[1], f["box"][1]),
+                                )
                             )
                             / area
                             > 0.4
                         )
                         for f in t.findings
-                        if f["target"] == mid and f.get("box")
+                        if f["target"] == mid
+                        and f.get("box")
+                        and f["category"] not in links.CONTAINERS | {"replica"}
                     ):
                         continue
                     t.findings.append({**hit, "target": mid, "source": "model.vision"})
@@ -303,6 +370,8 @@ def approve(store, t, revision, ack):
     if t.original_view:
         conflict("请先切回脱敏预览")
     block, required = gate(t)
+    if any(links.stale(t, f) for f in t.findings):
+        conflict("原图遮挡已变化，请重新同步或单独复核嵌套图片")
     if block or any(f["decision"] == "PENDING" for f in t.findings):
         conflict("请先完成复核并补齐底线检查")
     if set(ack) != {a["id"] for a in required}:
@@ -341,7 +410,8 @@ def start_export(store, t, token):
 async def export(store, t):
     problem = None
     try:
-        args = (t.path, t.media, t.text, t.findings)
+        media = [m for m in t.media if not m.get("reference")]
+        args = (t.path, media, t.text, t.findings)
         status, files = await store.worker.run("export.render", *args, timeout=90)
         store.audit(t, "export.render", status)
         if status != "OK":
@@ -353,6 +423,9 @@ async def export(store, t):
         store.audit(t, "export.verify", status)
         if status != "OK":
             raise ValueError()
+        (t.path / "exports" / "隐私检查报告.html").write_text(
+            inspection_report(t), encoding="utf-8"
+        )
         t.files = files
         store.transition(t, "EXPORTED")
     except Exception:

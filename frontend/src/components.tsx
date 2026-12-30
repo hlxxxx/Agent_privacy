@@ -1,6 +1,12 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { X, Check } from "lucide-react";
-import { scenes, focusLabels, type Scene, type Intent } from "./types";
+import {
+  platforms,
+  scenes,
+  focusLabels,
+  type Scene,
+  type Intent,
+} from "./types";
 
 export function Modal({
   title,
@@ -40,6 +46,29 @@ export function Modal({
     </dialog>
   );
 }
+export function PlatformSelect({
+  value,
+  onChange,
+}: {
+  value: Intent;
+  onChange: (v: Intent) => void;
+}) {
+  return (
+    <select
+      aria-label="发布平台"
+      value={value.platform}
+      onChange={(e) =>
+        onChange({ ...value, platform: e.target.value as Intent["platform"] })
+      }
+    >
+      {Object.entries(platforms).map(([id, label]) => (
+        <option key={id} value={id}>
+          {label}
+        </option>
+      ))}
+    </select>
+  );
+}
 export function IntentFields({
   value,
   onChange,
@@ -49,39 +78,57 @@ export function IntentFields({
 }) {
   return (
     <div className="intent-fields">
-      <label>
-        公开范围
-        <select
-          value={value.scope}
-          onChange={(e) =>
-            onChange({ ...value, scope: e.target.value as Intent["scope"] })
-          }
-        >
-          <option value="default">未指定</option>
-          <option value="limited">有限受众</option>
-          <option value="public">公开发布</option>
-        </select>
-      </label>
+      <div className="sharing-selects">
+        <label>
+          发布平台
+          <PlatformSelect value={value} onChange={onChange} />
+        </label>
+        <label>
+          公开范围
+          <select
+            value={value.scope}
+            onChange={(e) =>
+              onChange({ ...value, scope: e.target.value as Intent["scope"] })
+            }
+          >
+            <option value="default">未指定</option>
+            <option value="private">仅自己</option>
+            <option value="limited">指定对象</option>
+            <option value="public">公开发布</option>
+          </select>
+        </label>
+      </div>
+      <small className="setting-note">
+        {value.platform === "none"
+          ? "可选平台，离线核对相关公开规则。"
+          : value.platform === "xhs"
+            ? "参考小红书专业号与买手内容规则，普通笔记仅供参考。"
+            : ["douyin", "ocean"].includes(value.platform)
+              ? "使用本地规则提示，不会自动发布。"
+              : "提供分享前的隐私建议，未接入该渠道的官方规则。"}
+      </small>
       <fieldset>
         <legend>重点保护</legend>
-        {Object.entries(focusLabels).map(([k, label]) => (
-          <label className="check" key={k}>
-            <input
-              type="checkbox"
-              checked={value.focus.includes(k)}
-              onChange={(e) =>
-                onChange({
-                  ...value,
-                  focus: e.target.checked
-                    ? [...value.focus, k]
-                    : value.focus.filter((x) => x !== k),
-                })
-              }
-            />
-            {label}
-          </label>
-        ))}
-        {!value.focus.length && <small>按场景建议排序</small>}
+        <div className="focus-options">
+          {Object.entries(focusLabels).map(([k, label]) => (
+            <label className="check" key={k}>
+              <input
+                type="checkbox"
+                checked={value.focus.includes(k)}
+                onChange={(e) =>
+                  onChange({
+                    ...value,
+                    focus: e.target.checked
+                      ? [...value.focus, k]
+                      : value.focus.filter((x) => x !== k),
+                  })
+                }
+              />
+              {label}
+            </label>
+          ))}
+        </div>
+        <small>勾选项优先复核，其他类别仍会检查。</small>
       </fieldset>
       <label>
         想保留的内容
@@ -179,6 +226,9 @@ export function Feedback({ close }: { close: () => void }) {
     "人脸或头像",
     "二维码",
     "位置或元数据",
+    "证件与签章",
+    "财务或业务信息",
+    "嵌套图片",
     "其他",
   ];
   const opts = [

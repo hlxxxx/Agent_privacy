@@ -4,6 +4,8 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageChops
 from .domain import COLOR, expanded, intersects, caption_output, scan_text
 from .detectors import ocr, image_pii
+from .association import rectangles
+from . import illustrations as art
 
 
 class VerificationError(Exception):
@@ -63,6 +65,32 @@ def apply_motion_blur(out, rect):
     out.paste(Image.fromarray(blended), (x, y))
 
 
+def opaque_layers(masks, size):
+    layers = []
+    for f in masks:
+        if f.get("mask_style", "solid") != "solid":
+            continue
+        boxes = rectangles(f, *size)
+        keys = f.get("part_art", [f.get("art", "")])
+        for rect, key in zip(boxes, keys, strict=True):
+            x, y, r, b = rect
+            layers.append((rect, key, (r - x) * (b - y)))
+    # Larger replacement tiles cover their own field placeholders. Explicit solid masks win.
+    return sorted(layers, key=lambda v: (not v[1], v[2]))
+
+
+def paint_opaque(out, root, masks):
+    draw = ImageDraw.Draw(out)
+    for (x, y, r, b), key, _ in opaque_layers(masks, out.size):
+        if key:
+            out.paste(
+                art.load(root, key).resize((r - x, b - y), Image.Resampling.LANCZOS),
+                (x, y),
+            )
+        else:
+            draw.rectangle([x, y, r - 1, b - 1], fill=COLOR)
+
+
 def render(root, media, text, findings):
     dest = root / "exports"
     dest.mkdir(mode=0o700, exist_ok=True)
@@ -71,18 +99,19 @@ def render(root, media, text, findings):
         with Image.open(root / (m["id"] + ".png")) as im:
             out = im.convert("RGB")
         out.info.clear()
-        draw = ImageDraw.Draw(out)
-        for f in findings:
-            if f["target"] == m["id"] and f["decision"] == "MASK" and f["box"]:
-                rect = expanded(f["box"], *out.size)
-                style = f.get("mask_style", "solid")
-                if style == "mosaic":
-                    apply_mosaic(out, rect)
-                elif style == "blur":
-                    apply_motion_blur(out, rect)
-                else:
-                    x, y, r, b = rect
-                    draw.rectangle([x, y, r - 1, b - 1], fill=COLOR)
+        masks = [
+            f
+            for f in findings
+            if f["target"] == m["id"] and f["decision"] == "MASK" and f["box"]
+        ]
+        for f in masks:
+            rect = expanded(f["box"], *out.size)
+            style = f.get("mask_style", "solid")
+            if style == "mosaic":
+                apply_mosaic(out, rect)
+            elif style == "blur":
+                apply_motion_blur(out, rect)
+        paint_opaque(out, root, masks)
         name = f"脱敏图_{i:02}.png"
         out.save(dest / name, "PNG")
         files.append(name)
@@ -108,25 +137,39 @@ def verify_image(path, m, findings):
         ):
             raise VerificationError(target, "输出格式、尺寸或元数据复检失败")
         regions = []
+        # Rebuild all opaque areas on a blank canvas independent of the original.
+        expected = None
+        if any(f.get("art") or any(f.get("part_art", [])) for f in masks):
+            expected = Image.new("RGB", image.size)
+            paint_opaque(expected, path.parents[1], masks)
         for f in masks:
-            rect = expanded(f["box"], *image.size)
-            patch = image.crop(rect)
-            style = f.get("mask_style", "solid")
-            if style == "solid":
-                if ImageChops.difference(
-                    patch, Image.new("RGB", patch.size, COLOR)
-                ).getbbox():
-                    raise VerificationError(target, "确认区域未完全覆盖", f["id"])
-            else:
-                orig_patch = orig_im.convert("RGB").crop(rect)
-                uniform = not ImageChops.difference(
-                    orig_patch, Image.new("RGB", orig_patch.size, orig_patch.getpixel((0, 0)))
-                ).getbbox()
-                if not uniform and not ImageChops.difference(patch, orig_patch).getbbox():
-                    raise VerificationError(target, "确认区域未完成遮挡处理", f["id"])
-            regions.append((expanded(rect, *image.size), f))
+            for rect in rectangles(f, *image.size):
+                verify_patch(image, orig_im, rect, f, target, expected)
+                regions.append((expanded(rect, *image.size), f))
     if not masks:
         return
+    verify_ocr(path, target, related, masks, regions)
+
+
+def verify_patch(image, orig_im, rect, f, target, expected=None):
+    patch = image.crop(rect)
+    style = f.get("mask_style", "solid")
+    if style == "solid":
+        if ImageChops.difference(
+            patch,
+            expected.crop(rect) if expected else Image.new("RGB", patch.size, COLOR),
+        ).getbbox():
+            raise VerificationError(target, "确认区域未完全覆盖", f["id"])
+    else:
+        orig_patch = orig_im.convert("RGB").crop(rect)
+        uniform = not ImageChops.difference(
+            orig_patch, Image.new("RGB", orig_patch.size, orig_patch.getpixel((0, 0)))
+        ).getbbox()
+        if not uniform and not ImageChops.difference(patch, orig_patch).getbbox():
+            raise VerificationError(target, "确认区域未完成遮挡处理", f["id"])
+
+
+def verify_ocr(path, target, related, masks, regions):
     try:
         blocks = ocr(path)
         detected = image_pii(blocks, target)
@@ -165,7 +208,9 @@ def verify_image(path, m, findings):
         ):
             continue
         for rect, f in regions:
-            if intersects(rect, box) or intersects(f["original_box"], box):
+            if intersects(rect, box) or (
+                "parts" not in f and intersects(f["original_box"], box)
+            ):
                 raise VerificationError(
                     target, "遮挡区或边缘仍有可读敏感文字，请调整范围", f["id"]
                 )

@@ -111,6 +111,18 @@ def image_pii(blocks, target):
                 if boxes
                 else line
             )
+            if hit["category"] == "company":
+                # OCR may split a partially covered title across two boxes.
+                x, y, r, b = box
+                for prev, name, _ in blocks:
+                    if (
+                        0 < x - prev[2] <= 1.6 * (b - y)
+                        and abs(prev[1] - y) <= 0.5 * (b - y)
+                        and 2 <= len(name) <= 6
+                        and name.isalpha()
+                        and name not in {"公司", "客户", "名称", "甲方", "乙方"}
+                    ):
+                        box = [prev[0], min(y, prev[1]), r, max(b, prev[3])]
             out.append(
                 {
                     **hit,
@@ -284,6 +296,14 @@ def chat(path, target, blocks):
 
 def execute(tool, root, target, blocks):
     path = root / (target + ".png")
+    if tool == "visual.documents":
+        from .regions import documents
+
+        return documents(path, target, blocks)
+    if tool == "visual.links":
+        from .regions import find_copies
+
+        return find_copies(path, target, blocks)
     if tool == "metadata.inspect":
         return metadata(root / (target + ".raw"), target)
     if tool == "ocr.detect":

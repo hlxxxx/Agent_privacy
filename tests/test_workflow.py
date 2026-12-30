@@ -439,3 +439,288 @@ def test_optional_model_is_limited_to_a_theme(api, monkeypatch):
 
     p.request = timeout
     assert p.theme("chat", {"phone"}) is None and not p.status()
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("公司名称：华星信息有限公司，实付：￥120.00元", ["company", "amount"]),
+        ("项目名称：春日计划。素材 ID: 338221…", ["business", "business_id"]),
+        ("请选择抖音号，PDF签名，银行，项目名称：请输入", []),
+        ("联系人：张明，签名：李华", ["name", "signature"]),
+        ("转账：13800138000", ["phone"]),
+    ],
+)
+def test_new_text_categories(text, expected):
+    from backend.domain import caption_output
+
+    findings = scan_text(text)
+    assert [f["category"] for f in findings] == expected
+    for f in findings:
+        f["decision"] = "MASK"
+    assert not scan_text(caption_output(text, findings)[0])
+
+
+def test_name_filter_preserves_identifiable_fields():
+    for word in ("相信这", "通过", "左转", "文字"):
+        assert not scan_text(word, short_ocr=True)
+    assert scan_text("王明", short_ocr=True)[0]["category"] == "name"
+    assert scan_text("负责人陈小夏")[0]["category"] == "name"
+
+
+def test_platform_rules_follow_edits_and_report_is_private(client):
+    c = client
+    t = finish(c, upload(c, "零风险，联系 " + PHONE).json())
+    assert not t["rules"]
+    for platform in ("xhs", "douyin", "ocean"):
+        t = edit(
+            c,
+            t,
+            "intent",
+            intent={"platform": platform, "scope": "public", "note": "私人备注"},
+        )
+        assert t["rules"] and all(
+            rule["url"].startswith("https://") for rule in t["rules"]
+        )
+    assert c.get(path(t, "report")).status_code == 409
+    t = edit(c, t, "text", text="请联系 " + PHONE)
+    assert not t["rules"]
+    t = edit(c, t, "undo")
+    assert t["rules"]
+    t = edit(c, t, "decision", id=t["findings"][0]["id"], decision="MASK")
+    assert (
+        c.post(
+            path(t, "approve"), json={"revision": t["revision"], "acknowledgements": []}
+        ).status_code
+        == 409
+    )
+    t = deliver(c, t)
+    report = c.get(path(t, "report"))
+    assert report.status_code == 200 and "巨量广告" in report.text
+    assert all(
+        v not in report.text
+        for v in (PHONE, PHONE[:3] + "••••", "私人备注", t["id"], "零风险")
+    )
+    assert t["files"] == ["脱敏正文.txt"]
+
+
+def test_smart_mask_and_stale_sync_are_enforced(client):
+    from backend.domain import finding
+
+    c = client
+    t = finish(c, upload(c, images=[picture(), picture()]).json())
+    source, dest = [m["id"] for m in t["media"]]
+    area = finding("identity", source, box=[8, 8, 152, 102])
+    field = finding("face", source, box=[40, 12, 85, 50])
+    replica = dict(finding("replica", dest, box=[2, 5, 102, 75]), reference=source)
+    c.app.state.s.tasks[t["id"]].findings.extend([area, field, replica])
+    t = edit(c, t, "reference", target=source, reference=True)
+    assert (
+        c.put(
+            path(t, "review"),
+            json=dict(
+                revision=t["revision"], action="reference", target=dest, reference=True
+            ),
+        ).status_code
+        == 409
+    )
+    t = edit(c, t, "smart", target=source, id=area["id"])
+    assert field["decision"] == "MASK" and field["mask_style"] == "solid"
+    t = edit(c, t, "sync", target=dest, id=replica["id"])
+    assert len(t["findings"][-1]["mask_parts"]) == 1
+    t = edit(c, t, "box", target=source, id=field["id"], box=[52, 33, 117, 91])
+    assert t["findings"][-1]["stale"]
+    assert (
+        c.post(
+            path(t, "approve"),
+            json=dict(
+                revision=t["revision"], acknowledgements=[a["id"] for a in t["acks"]]
+            ),
+        ).status_code
+        == 409
+    )
+    t = edit(c, t, "sync", target=dest, id=replica["id"])
+    t = deliver(c, t)
+    assert t["state"] == "EXPORTED" and t["files"] == ["脱敏图_01.png"]
+    with Image.open(
+        io.BytesIO(c.get(path(t, "downloads/脱敏图_01.png")).content)
+    ) as im:
+        assert im.getpixel((45, 40)) == COLOR and im.getpixel((85, 10)) != COLOR
+    assert c.get(path(t, "downloads/脱敏图_02.png")).status_code == 409
+    assert c.get(path(t, "downloads/脱敏结果.zip")).status_code == 409
+    assert "仅参考" in c.get(path(t, "report")).text
+
+
+def test_visual_links_against_synthetic_screenshot(tmp_path):
+    from backend.regions import find_copies
+    from PIL import ImageDraw
+
+    art = Image.new("RGB", (120, 200), "darkblue")
+    draw = ImageDraw.Draw(art)
+    draw.rectangle((15, 55, 110, 170), fill="white")
+    draw.ellipse((30, 60, 65, 109), fill="orange")
+    art.save(tmp_path / "src.png")
+    frame = Image.new("RGB", (540, 395), "#e0eae5")
+    frame.save(tmp_path / "dest.png")
+    assert not find_copies(tmp_path / "dest.png", "dest", ["src"])
+    frame.paste(art, (80, 100))
+    frame.paste(art.resize((60, 100)), (408, 80))
+    frame.save(tmp_path / "dest.png")
+    out = find_copies(tmp_path / "dest.png", "dest", ["src"])
+    assert len(out) == 2
+    assert sorted(round(f["box"][0] / 10) for f in out) == [8, 41]
+
+
+def test_neighbouring_amounts_are_kept_and_zoom_duplicates_merged():
+    from backend.association import merge_detections
+    from backend.domain import finding
+
+    items = []
+    merge_detections(
+        items,
+        [
+            finding("amount", "A", box=b)
+            for b in ([10, 20, 70, 32], [11, 30, 70, 42], [12, 21, 69, 31])
+        ],
+    )
+    assert len(items) == 2
+    text = "预算：1,234.56,\n金额：789\n其他"
+    assert [
+        text[s:e]
+        for f in scan_text(text)
+        if f["category"] == "amount"
+        for s, e in [f["span"]]
+    ] == ["1,234.56", "789"]
+
+
+@pytest.mark.parametrize("mode", ["image", "vision", "text"])
+def test_design_api_preview_confirmation_and_opaque_export(client, monkeypatch, mode):
+    import base64
+    from backend import design_api, illustrations
+    from backend.domain import finding
+
+    c = client
+    t = finish(c, upload(c, "内部活动专用，不外传", images=[picture()]).json())
+    m = t["media"][0]["id"]
+    doc = finding("card", m, box=[10, 10, 110, 93])
+    c.app.state.s.tasks[t["id"]].findings.append(doc)
+    calls = []
+
+    def mock(host, path, key, data):
+        calls.append(path)
+        assert key == "secret-unit-test" and host == "example.org"
+        assert "内部活动" not in json.dumps(data, ensure_ascii=False) and t[
+            "id"
+        ] not in str(data)
+        if mode == "image":
+            return {
+                "data": [
+                    {
+                        "b64_json": base64.b64encode(
+                            illustrations.encoded(illustrations.template("card"))
+                        ).decode()
+                    }
+                ]
+            }
+        if mode == "vision":
+            raw = data["messages"][0]["content"][1]["image_url"]["url"].split(",")[1]
+            assert base64.b64decode(raw) == illustrations.encoded(
+                illustrations.template("card")
+            )
+        return {"choices": [{"message": {"content": "#347799"}}]}
+
+    monkeypatch.setattr(design_api, "post", mock)
+    payload = dict(
+        revision=t["revision"],
+        id=doc["id"],
+        mode=mode,
+        model="illustration-1",
+        base="https://example.org/v1",
+        secret="secret-unit-test",
+        confirm=True,
+        prompt=c.get(path(t, "prompts/card")).json()[mode],
+    )
+    assert (
+        c.post(path(t, "generate"), json={**payload, "confirm": False}).status_code
+        == 422
+    )
+    assert (
+        c.post(path(t, "generate"), json={**payload, "prompt": "secret"}).status_code
+        == 422
+    )
+    assert not calls
+    result = c.post(path(t, "generate"), json=payload)
+    assert result.status_code == 200 and len(calls) == 1
+    key = result.json()["key"]
+    assert c.get(path(t, "art/" + key)).status_code == 200
+    assert doc["decision"] == "PENDING"
+    t = edit(c, t, "illustrate", id=doc["id"], target=m, design=key)
+    assert len(t["acks"]) == 1
+    t = deliver(c, t)
+    assert t["state"] == "EXPORTED"
+    assert "secret-unit-test" not in c.get(path(t, "report")).text
+    assert "AI 辅助示意图" in c.get(path(t, "report")).text
+
+
+def test_illustration_sync_invalidated_by_style_change_and_verified(client):
+    from backend.domain import finding
+    from backend import exporting
+
+    c = client
+    t = finish(c, upload(c, images=[picture(), picture()]).json())
+    src, dst = [m["id"] for m in t["media"]]
+    doc = finding("identity", src, box=[5, 5, 145, 104])
+    face = finding("face", src, box=[51, 18, 80, 66])
+    replica = dict(finding("replica", dst, box=[12, 12, 136, 92]), reference=src)
+    internal = c.app.state.s.tasks[t["id"]]
+    internal.findings.extend([doc, face, replica])
+    t = edit(c, t, "illustrate_all", id=doc["id"], target=src)
+    assert face["art"] == "portrait"
+    t = edit(c, t, "sync", id=replica["id"], target=dst)
+    assert "identity" in replica["part_art"]
+    t = edit(c, t, "style", id=doc["id"], target=src, mask_style="solid")
+    assert t["findings"][-1]["stale"]
+    t = edit(c, t, "undo", target=src)
+    t = deliver(c, t)
+    assert t["state"] == "EXPORTED"
+    summary = c.get(path(t, "report")).text
+    assert "以示意图替换 1 个文档或表格区域" in summary
+    assert "同步处理 1 处嵌套预览" in summary
+    output = internal.path / "exports" / t["files"][0]
+    with Image.open(output) as img:
+        img.load()
+        img.putpixel((80, 49), (4, 1, 144))
+        img.save(output)
+    with pytest.raises(exporting.VerificationError):
+        exporting.verify_image(output, internal.media[0], internal.findings)
+
+
+def test_generation_cannot_contact_local_network_or_redirect(monkeypatch):
+    from backend import offline, design_api
+    import socket
+
+    for host in [
+        "http://example.org",
+        "https://example.org?x=1",
+        "https://bad@other.org",
+        "https://example.org:9443",
+    ]:
+        with pytest.raises(ValueError):
+            design_api.endpoint(host, "image")
+    with pytest.raises(PermissionError), offline.authorized_https("127.0.0.1"):
+        pytest.fail("loopback should be rejected")
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *a, **kw: [(None, None, None, None, ("8.8.8.8", 443))],
+    )
+
+    class Sock:
+        family = socket.AF_INET
+
+    with offline.authorized_https("example.org"):
+        offline.loopback_only("socket.connect", (Sock(), ("8.8.8.8", 443)))
+        with pytest.raises(PermissionError):
+            offline.loopback_only("socket.connect", (Sock(), ("127.0.0.1", 443)))
+    with pytest.raises(PermissionError):
+        offline.loopback_only("socket.connect", (Sock(), ("8.8.8.8", 443)))

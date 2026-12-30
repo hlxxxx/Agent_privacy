@@ -35,8 +35,22 @@ LABEL = {
     "title": "聊天标题",
     "name": "姓名",
     "manual": "手动遮挡",
+    "identity": "身份证区域",
+    "id_details": "证件资料栏",
+    "ledger_tail": "金额列末尾",
+    "card": "银行卡区域",
+    "certificate": "证书区域",
+    "contract": "合同区域",
+    "seal": "疑似印章",
+    "signature": "签名内容",
+    "statement": "财务明细区域",
+    "amount": "交易金额",
+    "company": "企业名称",
+    "business_id": "业务编号",
+    "business": "业务信息",
+    "replica": "嵌套图片",
 }
-HIGH = {"gps", "id", "bank", "phone", "address", "face"}
+HIGH = {"gps", "id", "bank", "phone", "address", "face", "identity", "id_details", "card", "replica", "statement", "seal", "signature"}
 META = {"gps", "exif"}
 COLOR = (33, 45, 40)
 MASK_STYLES = ("solid", "mosaic", "blur")
@@ -49,11 +63,16 @@ TOOLS = {
         )
     ),
     "layout.chat_candidates": "微信浅色布局",
+    "visual.documents": "证件与财务细节",
+    "visual.links": "跨图关联",
 }
 GROUPS = {
     "contacts": {"phone", "email", "wechat", "qq", "id", "bank", "parcel", "tax_id"},
     "people": {"face", "avatar", "nickname", "title", "name"},
     "location": {"gps", "address"},
+    "documents": {"identity", "id_details", "id", "certificate", "signature", "card", "bank"},
+    "finance": {"statement", "ledger_tail", "amount", "card", "bank"},
+    "business": {"company", "business", "business_id", "contract", "seal", "tax_id"},
 }
 
 
@@ -63,9 +82,10 @@ class Strict(BaseModel):
 
 class Intent(Strict):
     scene: Literal["general", "chat", "travel", "event"] = "general"
-    scope: Literal["default", "limited", "public"] = "default"
-    focus: list[Literal["contacts", "people", "location"]] = Field(
-        default_factory=list, max_length=3
+    scope: Literal["default", "private", "limited", "public"] = "default"
+    platform: Literal["none", "wechat", "moments", "xhs", "douyin", "weibo", "bili", "article", "team", "ocean", "other"] = "none"
+    focus: list[Literal["contacts", "people", "location", "documents", "finance", "business"]] = Field(
+        default_factory=list, max_length=6
     )
     note: str = Field(default="", max_length=120)
 
@@ -95,7 +115,7 @@ def finding(
     i = uid()
     masked = (
         (value[:3] + "••••" + value[-2:])
-        if category in {"phone", "bank", "id", "tax_id"}
+        if value and category in {"phone", "bank", "id", "tax_id"}
         else LABEL[category] + "候选"
     )
     default_style = "mosaic" if category in {"face", "avatar"} else "solid"
@@ -164,6 +184,8 @@ NON_NAME_WORDS = {
     "平台", "界面", "功能", "高新区", "北京市", "上海市", "广州市", "深圳市", "杭州市",
     "工作日", "休息日", "联系人", "开票人", "收款人", "经办人", "复核人", "制单人",
     "审核人", "申请人", "身份证", "支付宝", "信用卡", "储蓄卡", "二维码", "增值税",
+    "左转", "右转", "文字", "文档", "文案", "证书", "合同",
+    "银行卡", "签名", "签章", "盖章", "列表",
     "税率表", "电子票", "组织者", "志愿者", "负责人",
 }
 NON_NAME_TAIL_WORDS = ("公司", "有限", "集团", "同学", "老师", "先生", "女士", "小姐", "经理", "主任", "公园", "广场", "医院", "学校", "大学", "银行", "中心", "记录", "安排", "集合", "系统", "平台")
@@ -173,6 +195,8 @@ def is_plausible_name(value, *, allow_two_char=False):
     if "·" in value:
         return True
     if len(value) == 2 and not allow_two_char:
+        return False
+    if value.startswith(("相信", "通过", "比如", "如果", "其中", "同时", "当然", "还有")):
         return False
     if value in NON_NAME_WORDS:
         return False
@@ -205,6 +229,12 @@ PATTERNS = [
         ("wechat", r"(?:微信(?:号|ID)?|WeChat|wxid)[\s：:]*([A-Z\d][A-Z\d_-]{4,30})"),
         ("email", r"([\w.+-]+@[\w.-]+\.[A-Z]{2,24})"),
         ("phone", r"(?<!\d)((?:\+?86[ -]?)?1[3-9]\d[ -]?\d{4}[ -]?\d{4})(?!\d)"),
+        ("business_id", r"(?:素材|广告|计划|账户|客户|项目|订单|合同|商户)\s*(?:ID|编号|编码|号)\s*[:：#]?\s*([A-Z0-9][A-Z0-9_-]{3,}(?:\.{2,}|…+)?)"),
+        ("business", r"(?:项目名称|客户名称|广告账户|广告主名称|投放账号|抖音号|定向人群)\s*[:：]\s*(?!请选择|请输入|未填写|未选择|暂无|【|\[)([^\s，。；,;]{2,40})"),
+        ("signature", r"(?:签名|签字|签署人)\s*[:：]\s*(?!请输入|未签)([\u4e00-\u9fff]{2,6})"),
+        ("company", r"([\u4e00-\u9fffA-Za-z*＊]{2,30}?(?:股份有限公司|有限责任公司|有限公司|集团公司))"),
+        ("amount", r"(?:收入|支出|余额|交易金额|付款金额|转账|实付|日预算|消费金额|消耗|预算|金额|到账)\s*[:：]?\s*((?:[¥￥$][ \t]*)?\d+(?:,\d{3})*(?:\.\d{1,2})?(?:[ \t]*万?元)?)"),
+        ("amount", r"([¥￥]\s*\d[\d,]*\.\d{2})"),
         ("bank", r"(?<!\d)((?:\d[ -]?){12,18}\d)(?!\d)"),
         (
             "address",
@@ -224,6 +254,11 @@ def scan_text(text, *, short_ocr=False):
         for match in pattern.finditer(text):
             a, b = match.span(1)
             value = match[1]
+            if kind == "company":
+                prefix = re.match(r"(?:就职于|我在|来自|所属公司|单位名称|公司名称|任职于|客户为|客户是|甲方|乙方)", value)
+                if prefix and b-a-prefix.end() >= 6:
+                    a += prefix.end()
+                    value = text[a:b]
             if kind == "address":
                 lead = ADDR_LEAD_RE.match(value)
                 if lead:
@@ -232,6 +267,8 @@ def scan_text(text, *, short_ocr=False):
                 b = a + len(trimmed)
                 value = text[a:b]
             if a >= b or any(a < f["span"][1] and b > f["span"][0] for f in hits):
+                continue
+            if kind == "amount" and len(re.sub(r"\D","",value))>=13:
                 continue
             if kind == "bank" and not 13 <= len(re.sub(r"\D", "", value)) <= 19:
                 continue
@@ -343,6 +380,26 @@ def describe(f, intent):
             else "遮挡文字所在区域，邻近文字可能受影响。"
         )
         uncertainty = "按文字格式匹配，示例数据或识别误差可能产生误报。"
+    guidance = {
+        "id_details": "证件版式提示此栏可能包含生日、性别和住址。小字不一定能完整读出。",
+        "ledger_tail": "金额列下方还有低对比度内容。请检查末行，不能据此确认具体金额。",
+        "identity": "证件上可能同时有住址、照片与号码。来源不明时建议整块遮挡或换用演示样张。",
+        "card": "请核对卡面号码、姓名与有效期。需要展示功能时可使用演示卡。",
+        "certificate": "核对证书上的肖像、编号与姓名。示例图片也应确认来源。",
+        "contract": "合同可能露出签约主体、印章与金额，建议换用无真实资料的样张。",
+        "signature": "请核对签署人是否允许在本次范围内展示签名。",
+        "seal": "检测到圆形红色图案。请放大确认是否包含机构名称或印章。",
+        "statement": "检测到流水或账单结构。请核对交易内容与金额，必要时换用示例数据。",
+        "amount": "金额可能暴露收支或预算。请区分公开价格与私人交易。",
+        "company": "请确认是否允许显示企业名称，打星号后也可能通过上下文识别。",
+        "business_id": "此处可能是业务编号，即使只显示了一部分也请核对分享范围。",
+        "business": "请确认接收方是否需要查看项目、账号或定向信息。",
+        "replica": "在另一张图里找到了相似画面。请对照原图核实，尤其注意缩小后的证件与小字。",
+    }
+    if cat in guidance:
+        reason = guidance[cat]
+        impact = "可只遮挡敏感部分，保留周围的功能说明。" if f["box"] else "用类别占位符替换这段内容。"
+        uncertainty = "按局部图像或文字线索推测，需确认实际范围、数据真伪及授权。"
     if intent.note and cat not in META:
         impact += " 请对照保留备注核对范围。"
     if intent.scope == "public":
@@ -351,9 +408,9 @@ def describe(f, intent):
     if intent.scene == "travel":
         preferred |= GROUPS["location"]
     if intent.scene == "event":
-        preferred |= GROUPS["people"] | GROUPS["contacts"]
+        preferred |= GROUPS["people"] | GROUPS["contacts"] | GROUPS["business"]
     if intent.scope == "public":
-        preferred |= GROUPS["people"] | GROUPS["location"]
+        preferred |= GROUPS["people"] | GROUPS["location"] | GROUPS["finance"] | GROUPS["documents"]
     return dict(
         reason=reason, impact=impact, uncertainty=uncertainty, priority=cat in preferred
     )

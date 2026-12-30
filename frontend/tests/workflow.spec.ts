@@ -217,13 +217,11 @@ test("设置可取消，图文草稿切换保留，错误文件可单独移除",
   await expect(
     page.getByRole("button", { name: /检查设置，聊天截图/ }),
   ).toBeVisible();
-  await page
-    .locator("input[type=file]")
-    .setInputFiles({
-      name: "破损.png",
-      mimeType: "image/png",
-      buffer: Buffer.from("bad"),
-    });
+  await page.locator("input[type=file]").setInputFiles({
+    name: "破损.png",
+    mimeType: "image/png",
+    buffer: Buffer.from("bad"),
+  });
   await expect(page.getByText("图片无法解码，请移除或替换")).toBeVisible();
   await page.getByRole("button", { name: "正文", exact: true }).click();
   await page.getByLabel("发布正文").fill("清洁示例");
@@ -232,4 +230,90 @@ test("设置可取消，图文草稿切换保留，错误文件可单独移除",
   await page.getByRole("button", { name: "移除图 1" }).click();
   await page.getByRole("button", { name: "开始扫描" }).click();
   await expect(page.getByText("本次检查未发现风险")).toBeVisible();
+});
+
+test("四个场景共享发布平台，确认后报告可单独下载", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "通用检查" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await page.getByRole("button", { name: "更多渠道" }).click();
+  await page.getByLabel("发布平台", { exact: true }).selectOption("ocean");
+  await expect(page.locator(".scene-grid button")).toHaveCount(4);
+  await expect(page.getByLabel("发布平台", { exact: true })).toHaveValue(
+    "ocean",
+  );
+  await page.getByLabel("财务信息").check();
+  await page.getByRole("button", { name: "应用设置" }).click();
+  await page.getByRole("button", { name: "正文", exact: true }).click();
+  await page.getByLabel("发布正文").fill("一键生成报表，交易金额：320.00元。");
+  await page.getByRole("button", { name: "开始扫描" }).click();
+  await expect(page.locator(".active-risk h3")).toHaveText("交易金额");
+  await page.locator(".policy-panel summary").click();
+  await expect(page.locator(".policy-panel")).toContainText("一键生成");
+  await expect(page.locator(".policy-panel a")).toHaveCount(2);
+  await page.getByRole("button", { name: "隐藏这段文字" }).click();
+  await page.getByRole("button", { name: "确认并导出" }).click();
+  const confirm = page.getByRole("button", { name: "确认导出", exact: true });
+  await expect(confirm).toBeDisabled();
+  for (const item of await page.locator("dialog input[type=checkbox]").all())
+    await item.check();
+  await confirm.click();
+  const report = page.waitForEvent("download");
+  await page.getByRole("link", { name: "下载报告" }).click();
+  expect((await report).suggestedFilename()).toBe("隐私检查报告.html");
+});
+
+test("本地授权样例可选回归：局部处理与两个嵌套副本", async ({ page }) => {
+  const paths = process.env.YINJIAN_LOCAL_PAIR;
+  test.skip(!paths, "需要原图和截图的本地路径");
+  await page.goto("/");
+  await page.getByRole("button", { name: "更多渠道" }).click();
+  await page.getByLabel("发布平台", { exact: true }).selectOption("ocean");
+  await page.getByRole("button", { name: "应用设置" }).click();
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: /选择图片/ }).click();
+  await (await chooser).setFiles(JSON.parse(paths!));
+  await page.getByRole("button", { name: "开始扫描" }).click();
+  await expect(page.locator(".copy-strip")).toContainText("2 处嵌套图片", {
+    timeout: 60000,
+  });
+  const reference = page.getByLabel(/图 1 仅作参考/);
+  await reference.click();
+  await expect(reference).toBeChecked();
+  await expect(page.locator(".active-risk h3")).toHaveText("身份证区域");
+  await page.getByRole("button", { name: "AI 辅助" }).click();
+  const modal = page.getByRole("dialog");
+  await modal.getByRole("button", { name: "视觉配色" }).click();
+  await expect(modal.getByAltText("本次发送的合成示意图")).toBeVisible();
+  await expect(
+    modal.getByRole("button", { name: "发送本次请求" }),
+  ).toBeDisabled();
+  await modal.getByRole("button", { name: "取消" }).click();
+  await page.getByRole("button", { name: /一键替换本图 4 处/ }).click();
+  await expect(page.getByText("已替换为示意图", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "显示复核框" }).click();
+  await expect(page.getByRole("button", { name: "隐藏复核框" })).toBeVisible();
+  await page.getByRole("button", { name: "隐藏复核框" }).click();
+  await page.getByRole("button", { name: "撤销", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: /一键替换本图 4 处/ }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "智能局部遮挡" }).click();
+  await expect(page.locator(".active-risk .fixed")).toContainText("局部复核");
+  for (const button of await page.locator(".copy-strip button").all()) {
+    await button.click();
+    await page.getByRole("button", { name: "同步原图遮挡" }).click();
+    await expect(page.locator(".assist-panel")).toContainText("已同步");
+  }
+  await page.getByRole("button", { name: /图 1 · 参考/ }).click();
+  await page.getByRole("button", { name: "撤销", exact: true }).click();
+  for (const button of await page.locator(".copy-strip button").all()) {
+    await button.click();
+    await expect(page.locator(".assist-panel")).toContainText("原图已修改");
+    await expect(
+      page.getByRole("button", { name: "同步原图遮挡" }),
+    ).toBeDisabled();
+  }
 });

@@ -8,3 +8,8 @@ frontend/test-results/
 .DS_Store
 .ruff_cache/
 evaluation/generated/
+
+# Local customer files, reviewed examples and private test outputs
+/广告素材&投放平台截图/
+/广告素材&投放平台截图.zip
+/output/
