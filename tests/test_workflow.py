@@ -724,3 +724,91 @@ def test_generation_cannot_contact_local_network_or_redirect(monkeypatch):
             offline.loopback_only("socket.connect", (Sock(), ("127.0.0.1", 443)))
     with pytest.raises(PermissionError):
         offline.loopback_only("socket.connect", (Sock(), ("8.8.8.8", 443)))
+
+
+def test_one_batch_restores_history_text_and_nested_copies(client):
+    from backend.domain import finding
+
+    c = client
+    t = finish(c, upload(c, PHONE, images=[picture()] * 2).json())
+    src, dest = [m["id"] for m in t["media"]]
+    source = finding("identity", src, box=[5, 5, 145, 96])
+    replica = dict(finding("replica", dest, box=[8, 10, 108, 84]), reference=src)
+    extra = finding("business_id", dest, box=[38, 92, 115, 101])
+    c.app.state.s.tasks[t["id"]].findings.extend([replica, source, extra])
+    t = edit(c, t, "add", target=src, box=[132, 95, 148, 105])
+    previous = edit(
+        c, t, "illustrate", target=src, id=t["findings"][-1]["id"], design="paragraph"
+    )
+    t = edit(c, previous, "apply_all")
+    assert all(f["decision"] == "MASK" for f in t["findings"])
+    assert t["can_undo_all"]
+    copy = next(f for f in t["findings"] if f.get("reference"))
+    assert set(copy["part_art"]) == {"identity", "paragraph"}
+    assert (
+        c.put(
+            path(t, "review"),
+            json=dict(action="undo_all", revision=previous["revision"]),
+        ).status_code
+        == 409
+    )
+    token = approve(c, t)
+    t = edit(c, t, "preview", original=True)
+    assert (
+        c.put(
+            path(t, "review"), json=dict(action="apply_all", revision=t["revision"])
+        ).status_code
+        == 409
+    )
+    t = edit(c, t, "undo_all")
+    assert not t["original_view"] and not t["can_undo_all"]
+    assert t["history"] == previous["history"] and t["findings"] == previous["findings"]
+    assert c.post(path(t, "export"), json={"token": token}).status_code == 409
+    t = edit(c, t, "apply_all")
+    t = edit(c, t, "box", target=src, id=source["id"], box=[6, 9, 111, 98])
+    assert not t["can_undo_all"] and any(f.get("stale") for f in t["findings"])
+    assert (
+        c.put(
+            path(t, "review"), json=dict(action="undo_all", revision=t["revision"])
+        ).status_code
+        == 409
+    )
+    t = edit(c, t, "apply_all")
+    assert not any(f.get("stale") for f in t["findings"])
+    assert deliver(c, t)["state"] == "EXPORTED"
+
+
+def test_keep_exceptions_survive_apply_all(client):
+    from backend.domain import finding
+
+    c = client
+    t = finish(c, upload(c, PHONE, images=[picture()]).json())
+    src = t["media"][0]["id"]
+    parent = finding("identity", src, box=[2, 2, 150, 105])
+    child = finding("face", src, box=[12, 12, 42, 48])
+    field = finding("id", src, box=[20, 70, 121, 84])
+    c.app.state.s.tasks[t["id"]].findings.extend([parent, child, field])
+    t = edit(c, t, "decision", target=src, id=child["id"], decision="KEEP")
+    t = edit(c, t, "apply_all")
+    assert [f["decision"] for f in t["findings"]] == ["MASK", "PARTIAL", "KEEP", "MASK"]
+    assert len(t["acks"]) >= 1
+    assert (
+        c.post(
+            path(t, "approve"), json=dict(revision=t["revision"], acknowledgements=[])
+        ).status_code
+        == 409
+    )
+    restored = edit(c, t, "undo_all")
+    assert [f["decision"] for f in restored["findings"]] == [
+        "PENDING",
+        "PENDING",
+        "KEEP",
+        "PENDING",
+    ]
+
+
+def test_nine_image_limit(client):
+    c = client
+    assert upload(c, images=[picture()] * 10).status_code in (400, 422)
+    t = finish(c, upload(c, images=[picture()] * 9).json())
+    assert len(t["media"]) == 9 and t["state"] == "REVIEW_REQUIRED"

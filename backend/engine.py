@@ -128,6 +128,7 @@ def view(t):
         progress=t.progress,
         problem=t.problem,
         theme=t.theme,
+        can_undo_all=t.batch_undo is not None,
         history={k: [bool(v[0]), bool(v[1])] for k, v in t.history.items()},
         files=t.files if t.state == "EXPORTED" else [],
     )
@@ -157,6 +158,72 @@ def move_history(t, target, undo):
     if target == "TEXT":
         t.text = text
     t.findings = [f for f in t.findings if f["target"] != target] + items
+
+
+def apply_all(t):
+    """Resolve sources first, then map their finished masks onto nested previews."""
+    if t.original_view:
+        conflict("请先切回脱敏预览")
+    previous = t.findings
+    items = deepcopy(previous)
+    # A batch cannot silently replace an explicit keep or false-positive decision.
+    protected = [
+        f for f in items if f["box"] and f["decision"] in {"KEEP", "FALSE_POSITIVE"}
+    ]
+    sizes = {m["id"]: (m["width"], m["height"]) for m in t.media}
+
+    def overlaps_keep(f, rects):
+        return any(
+            g["target"] == f["target"]
+            and any(
+                intersects(g["box"], expanded(r, *sizes[f["target"]])) for r in rects
+            )
+            for g in protected
+        )
+
+    for f in items:
+        if f["decision"] != "PENDING" or f.get("reference"):
+            continue
+        if not f["box"]:
+            f["decision"] = "MASK"
+        elif not overlaps_keep(f, [f["box"]]):
+            f.update(decision="MASK", mask_style="solid", art=kind(f))
+        elif f["category"] in links.CONTAINERS and links.children(items, f):
+            # Keep the document visible and require the existing partial-review check.
+            f["decision"] = "PARTIAL"
+
+    for f in items:
+        if not f.get("reference") or (f["decision"] != "PENDING" and "parts" not in f):
+            continue
+        pairs = links.project(t, f, items)
+        if pairs and not overlaps_keep(f, [box for box, _ in pairs]):
+            f.update(
+                decision="MASK",
+                mask_style="solid",
+                parts=[box for box, _ in pairs],
+                part_art=[key for _, key in pairs],
+            )
+        elif (
+            not pairs
+            and not overlaps_keep(f, [f["box"]])
+            and not any(g["target"] == f["reference"] for g in protected)
+        ):
+            f.pop("parts", None)
+            f.pop("part_art", None)
+            f.update(decision="MASK", mask_style="solid", art=kind(f))
+
+    changed = {f["target"] for old, f in zip(previous, items, strict=True) if old != f}
+    if not changed:
+        conflict("没有可批量处理的项目。与已保留内容重叠的区域请逐项确认。")
+    # Snapshots are immutable. Only the stacks for affected targets need copying.
+    t.batch_undo = (previous, t.history)
+    t.history = t.history.copy()
+    for target in changed:
+        if target in t.history:
+            undo, redo = t.history[target]
+            t.history[target] = (undo.copy(), redo.copy())
+        checkpoint(t, target)
+    t.findings = items
 
 
 def invalidate(t):
@@ -353,6 +420,7 @@ async def scan(store, t, retry=None):
 
 
 def start_scan(store, t, retry=None):
+    t.batch_undo = None
     if retry is None:
         t.original_view = False
         t.findings = []

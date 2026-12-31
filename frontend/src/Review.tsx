@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
+  WandSparkles,
   Check,
   ChevronDown,
   ClipboardCheck,
@@ -19,7 +20,6 @@ import { DesignPanel } from "./DesignPanel";
 import { Canvas } from "./Canvas";
 import { IntentFields, Modal } from "./components";
 import {
-  base,
   platforms,
   decisions,
   targetName,
@@ -97,7 +97,23 @@ export function Review({
     ),
     [selected, select] = useState(firstPending?.id || ""),
     [locate, focus] = useState(0);
-  const active = all.find((f) => f.id === selected);
+  const active =
+    all.find((f) => f.id === selected) ??
+    all.find((f) => f.target === tab && f.decision === "PENDING");
+  const [batchVersion, refreshCanvas] = useState(0);
+  const [batchResult, setBatchResult] = useState("");
+  const metadata = (f: Finding) => ["gps", "exif"].includes(f.category);
+  const countOf = (target: string) =>
+    all.filter((f) => f.target === target && f.decision === "PENDING").length;
+  const showArt = active?.box && !active.reference;
+  const preferred = !!active?.children;
+  const documents = all.filter(
+    (f) =>
+      f.target === tab &&
+      f.decision === "PENDING" &&
+      ["identity", "card", "certificate", "contract"].includes(f.category),
+  );
+
   const fields = all.filter(
     (f) => active?.children?.includes(f.id) && f.decision === "PENDING",
   );
@@ -107,12 +123,6 @@ export function Review({
   );
   const pendingReplicas = replicas.filter(
     (f) => f.decision === "PENDING" && f.can_sync,
-  );
-  const documents = t.findings.filter(
-    (f) =>
-      f.target === tab &&
-      f.decision === "PENDING" &&
-      ["identity", "card", "certificate", "contract"].includes(f.category),
   );
   const siblings = active
     ? groups.find((group) => group[0].group === active.group)
@@ -136,6 +146,29 @@ export function Review({
     ...t.media.map((m) => m.id),
     ...(t.text || !t.media.length || t.history.TEXT ? ["TEXT"] : []),
   ];
+  async function batch(action: "apply_all" | "undo_all") {
+    if (!(await edit({ action }))) return;
+    select("");
+    focus(0);
+    filterBy("");
+    byKind("");
+    setListOpen(false);
+    refreshCanvas((n) => n + 1);
+    say("");
+    setBatchResult(action);
+  }
+  useEffect(() => {
+    if (!batchResult) return;
+    if (firstPending) pick(firstPending);
+    say(
+      batchResult === "undo_all"
+        ? "已恢复到一键处理前的状态"
+        : pending
+          ? "剩余选区与保留内容重叠，请逐项确认。"
+          : "请对照原图核对处理范围，再确认导出。",
+    );
+    setBatchResult("");
+  }, [batchResult]);
   function pick(f: Finding, fromCard = false) {
     if (filter && filter !== f.target) filterBy("");
     if (category && category !== f.category) byKind("");
@@ -240,7 +273,7 @@ export function Review({
           id={"span-" + f.id}
           key={f.id}
           className={
-            "mark " + (selected === f.id ? "active " : "") + f.decision
+            "mark " + (active?.id === f.id ? "active " : "") + f.decision
           }
           onClick={() => pick(f)}
         >
@@ -273,6 +306,26 @@ export function Review({
       say("");
     }
   }
+  async function replace(f: Finding, design?: string) {
+    const ok = await edit({
+      action: "illustrate",
+      id: f.id,
+      target: f.target,
+      design,
+    });
+    if (ok) {
+      const next = all.find(
+        (x) =>
+          x.decision === "PENDING" &&
+          x.id !== f.id &&
+          !f.children?.includes(x.id),
+      );
+      if (f.decision === "PENDING" && next) pick(next, true);
+      else if (f.decision === "PENDING") select("");
+      else say("已更新示意图，请核对边缘与版式。");
+    }
+    return ok;
+  }
   async function assist(f: Finding, action: "smart" | "sync") {
     if (await edit({ action, target: f.target, id: f.id })) {
       focus((n) => n + 1);
@@ -286,6 +339,24 @@ export function Review({
     );
     setOriginal(false);
     say("");
+  }
+  async function applyDocuments() {
+    const f = documents[0];
+    if (
+      !f ||
+      !(await edit({ action: "illustrate_all", target: tab, id: f.id }))
+    )
+      return;
+    const covered = new Set(
+      documents.flatMap((item) => [item.id, ...(item.children || [])]),
+    );
+    const next = all.find(
+      (item) => item.decision === "PENDING" && !covered.has(item.id),
+    );
+    setListOpen(false);
+    if (next) pick(next);
+    else select("");
+    say("已替换本图的 " + documents.length + " 处文档缩略图。");
   }
   async function applyBulk(kind: string) {
     if (!(await edit({ action: "bulk", target: tab, category: kind }))) return;
@@ -308,24 +379,42 @@ export function Review({
   );
   return (
     <>
-      <div className="page-title">
+      <div className="page-title review-title">
         <div>
           <h1>风险复核</h1>
           <p>
             {pending
-              ? "逐项选择隐藏或保留，处理后会自动定位下一项。"
-              : "检查已完成，可以查看决定并导出副本。"}
+              ? "一键处理全部图片和正文中的待处理项，保留已有决定。"
+              : "对照原图检查细节，确认后导出副本。"}
           </p>
         </div>
-        <button
-          onClick={() => {
-            setIntent(t.intent);
-            setModal("intent");
-          }}
-        >
-          <SlidersHorizontal />
-          检查设置
-        </button>
+        <div className="review-actions">
+          <button
+            onClick={() => {
+              setIntent(t.intent);
+              setModal("intent");
+            }}
+          >
+            <SlidersHorizontal />
+            检查设置
+          </button>
+          {t.can_undo_all && (
+            <button disabled={busy} onClick={() => batch("undo_all")}>
+              <Undo2 />
+              撤销本次处理
+            </button>
+          )}
+          {!!pending && (
+            <button
+              disabled={busy || original}
+              className="primary"
+              onClick={() => batch("apply_all")}
+            >
+              <WandSparkles />
+              一键处理全部<span>{pending}</span>
+            </button>
+          )}
+        </div>
       </div>
       {gaps.length > 0 && (
         <div className="notice">
@@ -408,7 +497,7 @@ export function Review({
       {replicas.length > 0 && (
         <div className="copy-strip">
           <strong>找到 {replicas.length} 处嵌套图片</strong>
-          <span>先处理原图，再逐处同步</span>
+          <span>一键处理时同步原图，也可逐处核对</span>
           {replicas.map((f, i) => (
             <button
               key={f.id}
@@ -435,6 +524,11 @@ export function Review({
               >
                 {k === "TEXT" ? <FileText /> : <ImageIcon />}
                 {targetName(t, k)}
+                {countOf(k) > 0 && (
+                  <span className="tab-count" aria-hidden="true">
+                    {countOf(k)}
+                  </span>
+                )}
                 {t.media.find((m) => m.id === k)?.reference ? " · 参考" : ""}
               </button>
             ))}
@@ -451,46 +545,11 @@ export function Review({
           </div>
           {media ? (
             <>
-              {documents.length > 1 && !original && (
-                <div className="batch-design">
-                  <div className="sample-tiles" aria-hidden="true">
-                    {documents.slice(0, 4).map((f) => (
-                      <img key={f.id} src={base(t) + "/art/" + f.kind} alt="" />
-                    ))}
-                  </div>
-                  <div>
-                    <strong>保留排版，替换文档内容</strong>
-                    <small>
-                      使用本地示意图覆盖整个选区，含框内已保留的字段。可撤销。
-                    </small>
-                  </div>
-                  <button
-                    disabled={busy}
-                    onClick={async () => {
-                      if (
-                        await edit({
-                          action: "illustrate_all",
-                          id: documents[0].id,
-                          target: tab,
-                        })
-                      ) {
-                        say(
-                          "已替换 " +
-                            documents.length +
-                            " 处缩略图。切换原图可对照检查。",
-                        );
-                      }
-                    }}
-                  >
-                    一键替换本图 {documents.length} 处文档缩略图
-                  </button>
-                </div>
-              )}
               <Canvas
-                key={media.id}
+                key={media.id + batchVersion}
                 t={t}
                 m={media}
-                selected={selected}
+                selected={active?.id || ""}
                 locate={locate}
                 original={original}
                 setOriginal={setOriginal}
@@ -560,7 +619,7 @@ export function Review({
         </section>
         <section className="panel risk-panel" aria-label="风险清单">
           <div className="review-meter">
-            <h2>{pending ? "待你确认" : "复核完成"}</h2>
+            <h2>{pending ? "待处理 " + pending + " 项" : "处理概览"}</h2>
             <span aria-live="polite">
               {t.findings.length - pending} / {t.findings.length} 已处理
             </span>
@@ -571,7 +630,11 @@ export function Review({
             aria-label="复核进度"
           />
           {active ? (
-            <article className="active-risk" id={"risk-" + active.id}>
+            <article
+              key={active.id}
+              className="active-risk"
+              id={"risk-" + active.id}
+            >
               <div className="risk-source">
                 {targetName(t, active.target)}
                 <span>·</span>
@@ -590,53 +653,16 @@ export function Review({
                   {siblings.length}
                 </small>
               )}
-              <p className="risk-value">{active.masked}</p>
-              <p className="risk-reason">
-                {active.category === "phone"
-                  ? "公开后，看到内容的人可以通过这个号码联系到本人。"
-                  : active.reason}
-              </p>
+              {active.masked !== active.label + "候选" && (
+                <p className="risk-value">{active.masked}</p>
+              )}
+              {active.decision === "PENDING" && !active.reference && (
+                <p className="risk-reason">{active.reason}</p>
+              )}
               {active.decision !== "PENDING" && (
-                <small className="fixed">{decisions[active.decision]}</small>
-              )}
-              {active.box && !active.reference && (
-                <DesignPanel
-                  key={active.id}
-                  t={t}
-                  active={active}
-                  disabled={busy || original}
-                  apply={async (action, design) => {
-                    if (
-                      await edit({
-                        action,
-                        id: active.id,
-                        target: active.target,
-                        design,
-                      })
-                    ) {
-                      focus((n) => n + 1);
-                      say("已替换为示意图，请核对边缘与版式。可撤销。");
-                      return true;
-                    }
-                    return false;
-                  }}
-                />
-              )}
-              {fields.length > 0 && (
-                <div className="assist-panel">
-                  <b>识别到 {fields.length} 处可单独处理的内容</b>
-                  <p>
-                    {Array.from(new Set(fields.map((f) => f.label))).join("、")}
-                    。仅用纯色覆盖这些字段，其余内容需要手动核对。
-                  </p>
-                  <button
-                    disabled={busy || original}
-                    onClick={() => assist(active, "smart")}
-                  >
-                    <ScanLine />
-                    智能局部遮挡
-                  </button>
-                </div>
+                <small className="fixed">
+                  {active.art ? "已替换为示意图" : decisions[active.decision]}
+                </small>
               )}
               {active.reference && (
                 <div className="assist-panel">
@@ -664,55 +690,7 @@ export function Review({
                   </button>
                 </div>
               )}
-              {active.decision !== "PENDING" && firstPending && (
-                <button
-                  className="text-button next-risk"
-                  onClick={() =>
-                    pick(
-                      (active.reference && pendingReplicas[0]) || firstPending,
-                      true,
-                    )
-                  }
-                >
-                  继续下一项 <ArrowRight />
-                </button>
-              )}
-              {active.box && !active.mask_parts && (
-                <div className="style-row" role="group" aria-label="遮挡样式">
-                  <span>遮挡样式</span>
-                  {(
-                    [
-                      ["mosaic", "马赛克"],
-                      ["blur", "动感模糊"],
-                      ["solid", "纯色块"],
-                    ] as const
-                  ).map(([styleKey, styleLabel]) => {
-                    const currentStyle = active.art
-                      ? "illustration"
-                      : active.mask_style || "solid";
-                    return (
-                      <button
-                        key={styleKey}
-                        type="button"
-                        disabled={busy}
-                        aria-pressed={currentStyle === styleKey}
-                        className={currentStyle === styleKey ? "chosen" : ""}
-                        onClick={() =>
-                          void edit({
-                            action: "style",
-                            id: active.id,
-                            target: active.target,
-                            mask_style: styleKey,
-                          })
-                        }
-                      >
-                        {styleLabel}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-              {["gps", "exif"].includes(active.category) ? (
+              {metadata(active) ? (
                 <p className="fixed">
                   <Check />
                   导出时自动移除
@@ -734,43 +712,190 @@ export function Review({
                 </button>
               ) : (
                 <div className="decision">
+                  {preferred && !active.art ? (
+                    <button
+                      className="primary"
+                      disabled={busy || original}
+                      onClick={() => replace(active)}
+                    >
+                      <WandSparkles />
+                      替换为示意图
+                    </button>
+                  ) : (
+                    active.decision !== "MASK" && (
+                      <button
+                        className={
+                          active.reference && active.can_sync ? "" : "primary"
+                        }
+                        disabled={busy || original}
+                        onClick={() => change(active, "MASK")}
+                      >
+                        <ScanLine />
+                        {active.target === "TEXT"
+                          ? "隐藏这段文字"
+                          : active.reference
+                            ? "整块遮挡"
+                            : "遮挡此处"}
+                      </button>
+                    )
+                  )}
                   <button
-                    className="primary"
-                    disabled={busy}
-                    onClick={() => change(active, "MASK")}
-                  >
-                    <ScanLine />
-                    {active.target === "TEXT"
-                      ? "隐藏这段文字"
-                      : active.art
-                        ? "改用纯色块"
-                        : active.reference || active.children?.length
-                          ? "整块遮挡"
-                          : "遮挡此处"}
-                  </button>
-                  <button
-                    disabled={busy}
+                    disabled={busy || original || active.decision === "KEEP"}
                     onClick={() => change(active, "KEEP")}
                   >
                     保留
                   </button>
                   <button
                     className="text-button"
-                    disabled={busy}
+                    disabled={
+                      busy || original || active.decision === "FALSE_POSITIVE"
+                    }
                     onClick={() => change(active, "FALSE_POSITIVE")}
                   >
                     标为误报
                   </button>
                 </div>
               )}
+              {active.decision !== "PENDING" && firstPending && (
+                <button
+                  className="text-button next-risk"
+                  onClick={() =>
+                    pick(
+                      (active.reference && pendingReplicas[0]) || firstPending,
+                      true,
+                    )
+                  }
+                >
+                  继续下一项 <ArrowRight />
+                </button>
+              )}
+              {showArt && (
+                <details
+                  className="style-options"
+                  open={active.category === "manual"}
+                >
+                  <summary>
+                    <SlidersHorizontal />
+                    更多处理方式 <ChevronDown className="push" />
+                  </summary>
+                  <DesignPanel
+                    key={active.id}
+                    t={t}
+                    active={active}
+                    disabled={busy || original}
+                    apply={(_, design) => replace(active, design)}
+                  />
+                  {fields.length > 0 && (
+                    <button
+                      disabled={busy || original}
+                      onClick={() => assist(active, "smart")}
+                    >
+                      <ScanLine />
+                      智能局部遮挡<span>{fields.length} 处</span>
+                    </button>
+                  )}
+                  {active.box && !active.mask_parts && (
+                    <div
+                      className="style-row"
+                      role="group"
+                      aria-label="遮挡样式"
+                    >
+                      <span>遮挡样式</span>
+                      {(
+                        [
+                          ["mosaic", "马赛克"],
+                          ["blur", "动感模糊"],
+                          ["solid", "纯色块"],
+                        ] as const
+                      ).map(([styleKey, styleLabel]) => {
+                        const currentStyle = active.art
+                          ? "illustration"
+                          : active.mask_style || "solid";
+                        return (
+                          <button
+                            key={styleKey}
+                            type="button"
+                            disabled={busy || original}
+                            aria-pressed={currentStyle === styleKey}
+                            className={
+                              currentStyle === styleKey ? "chosen" : ""
+                            }
+                            onClick={() =>
+                              void edit({
+                                action: "style",
+                                id: active.id,
+                                target: active.target,
+                                mask_style: styleKey,
+                              })
+                            }
+                          >
+                            {styleLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {(preferred || active.art) &&
+                    active.category !== "manual" && (
+                      <button
+                        disabled={busy || original}
+                        onClick={() => change(active, "MASK")}
+                      >
+                        {active.art ? "改用纯色块" : "整块遮挡"}
+                      </button>
+                    )}
+                </details>
+              )}
               <details className="evidence">
                 <summary>
                   处理影响与局限 <ChevronDown />
                 </summary>
+                {active.decision !== "PENDING" && <p>{active.reason}</p>}
                 <p>{active.impact}</p>
                 <p>{active.uncertainty}</p>
               </details>
             </article>
+          ) : !pending && all.length ? (
+            <div className="review-summary">
+              <div className="summary-lead">
+                <ClipboardCheck />
+                <div>
+                  <strong>全部处理完毕</strong>
+                  <p>选择素材检查结果，展开风险项可单独调整。</p>
+                </div>
+              </div>
+              {tabs.map((k) => {
+                const items = all.filter((f) => f.target === k);
+                const masks = items.filter(
+                  (f) => !metadata(f) && f.decision === "MASK" && !f.mask_parts,
+                );
+                const kept = items.filter((f) =>
+                  ["KEEP", "FALSE_POSITIVE"].includes(f.decision),
+                ).length;
+                const sync = items.filter((f) => f.mask_parts).length;
+                const counts = [
+                  masks.length && "处理 " + masks.length + " 项",
+                  sync && "同步 " + sync + " 处",
+                  kept && "保留或误报 " + kept + " 项",
+                  items.some((f) => f.decision === "PARTIAL") && "局部处理",
+                  items.some(metadata) && "清除元数据",
+                ].filter(Boolean);
+                return (
+                  <button
+                    key={k}
+                    className={tab === k ? "current" : ""}
+                    onClick={() => showTarget(k)}
+                    aria-pressed={tab === k}
+                  >
+                    {k === "TEXT" ? <FileText /> : <ImageIcon />}
+                    <b>{targetName(t, k)}</b>
+                    <span>{counts.join(" · ") || "未发现候选"}</span>
+                    <ChevronRight />
+                  </button>
+                );
+              })}
+            </div>
           ) : (
             <div className="empty">
               <ClipboardCheck />
@@ -819,6 +944,11 @@ export function Review({
                       {tabs.map((k) => (
                         <option key={k} value={k}>
                           {targetName(t, k)}
+                          {countOf(k) > 0 && (
+                            <span className="tab-count" aria-hidden="true">
+                              {countOf(k)}
+                            </span>
+                          )}
                         </option>
                       ))}
                     </select>
@@ -838,12 +968,23 @@ export function Review({
                   {bulk.length > 0 && (
                     <details className="bulk">
                       <summary>
-                        批量遮挡当前图片 <ChevronDown />
+                        仅处理当前图片 <ChevronDown />
                       </summary>
+                      {documents.length > 1 && (
+                        <>
+                          <button
+                            disabled={busy || original}
+                            onClick={applyDocuments}
+                          >
+                            仅替换本图 {documents.length} 处文档缩略图
+                          </button>
+                          <p>整块替换会覆盖框内已保留的字段。</p>
+                        </>
+                      )}
                       {bulk.map(([k, l]) => (
                         <button
                           key={k}
-                          disabled={busy}
+                          disabled={busy || original}
                           onClick={() => applyBulk(k)}
                         >
                           遮挡当前图的{" "}
@@ -880,7 +1021,10 @@ export function Review({
                             className={
                               "risk-row " + (f.id === selected ? "chosen" : "")
                             }
-                            onClick={() => pick(f, true)}
+                            onClick={() => {
+                              pick(f, true);
+                              setListOpen(false);
+                            }}
                           >
                             <b>{f.label}</b>
                             <small>
@@ -909,11 +1053,9 @@ export function Review({
         <button onClick={materials}>返回修改素材</button>
         <span role="status">
           {message ||
-            "共 " +
-              t.findings.length +
-              " 项 · 已决定 " +
-              (t.findings.length - pending) +
-              " 项"}
+            (pending
+              ? "本地处理，可整批撤销。"
+              : "原件保持不变，导出前将再次检查。")}
         </span>
         <button
           className={pending ? "" : "primary"}

@@ -1,3 +1,4 @@
+export const MAX_IMAGES = 9;
 export type Scene = "general" | "chat" | "travel" | "event";
 export const platforms = {
   none: "通用检查",
@@ -94,6 +95,7 @@ export type Task = {
     span?: [number, number];
   } | null;
   theme: string | null;
+  can_undo_all: boolean;
   history: Record<string, [boolean, boolean]>;
   files: string[];
 };

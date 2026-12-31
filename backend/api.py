@@ -24,7 +24,8 @@ from .domain import Intent, META, Strict, finding, inherit_text, uid
 from .store import Store, Task, remove_tree
 
 ROOT = Path(__file__).resolve().parents[1]
-DIST = ROOT / "frontend/dist"
+DIST = Path(os.getenv("YINJIAN_DIST", ROOT / "frontend/dist"))
+MAX_IMAGES = 9
 LIMIT = 10 * 1024 * 1024
 
 
@@ -35,6 +36,8 @@ class Review(Strict):
         "smart",
         "illustrate",
         "illustrate_all",
+        "apply_all",
+        "undo_all",
         "sync",
         "reference",
         "add",
@@ -103,7 +106,7 @@ def create_app(data_dir=None):
         ) == "cross-site":
             return JSONResponse({"detail": "仅限同源请求"}, 403)
         length = req.headers.get("content-length", "0")
-        if not length.isdecimal() or int(length) > 3 * LIMIT + 128 * 1024:
+        if not length.isdecimal() or int(length) > MAX_IMAGES * LIMIT + 128 * 1024:
             return JSONResponse({"detail": "请求体过大"}, 413)
         if req.url.path.startswith("/v1/"):
             if not secrets.compare_digest(
@@ -159,7 +162,9 @@ def create_app(data_dir=None):
         return t
 
     async def receive(req, t, rescan):
-        async with req.form(max_files=3, max_fields=5, max_part_size=24000) as form:
+        async with req.form(
+            max_files=MAX_IMAGES, max_fields=5, max_part_size=24000
+        ) as form:
             try:
                 intent = Intent.model_validate_json(form.get("intent", "{}"))
                 order = json.loads(form.get("order", "[]"))
@@ -176,11 +181,13 @@ def create_app(data_dir=None):
                 order = ["new"] * len(items)
             if (
                 len(text) > 4000
-                or len(order) > 3
+                or len(order) > MAX_IMAGES
                 or (not text and not order)
                 or order.count("new") != len(items)
             ):
-                raise HTTPException(422, "需 1–3 张图片或最多 4000 字的正文")
+                raise HTTPException(
+                    422, f"需 1–{MAX_IMAGES} 张图片或最多 4000 字的正文"
+                )
             if rescan and (
                 t.state not in {"REVIEW_REQUIRED", "APPROVED", "SCAN_FAILED"}
                 or t.revision != rev
@@ -413,7 +420,14 @@ def create_app(data_dir=None):
         t = await task(tid)
         e.ensure_edit(t, p.revision)
         target, act = p.target, p.action
-        if act == "intent":
+        if act == "apply_all":
+            e.apply_all(t)
+        elif act == "undo_all":
+            if not t.batch_undo:
+                e.conflict("没有可撤销的批量处理")
+            t.findings, t.history = t.batch_undo
+            t.original_view = False
+        elif act == "intent":
             if not p.intent or p.intent.scene != t.intent.scene:
                 e.conflict("变更场景后需重新扫描")
             t.intent = p.intent
@@ -496,7 +510,7 @@ def create_app(data_dir=None):
                     ]
                     if not group or p.design:
                         raise HTTPException(422, "没有可批量替换的文档缩略图")
-                if p.design:
+                if p.design and p.design not in art.LOCAL_STYLES:
                     if p.design not in t.designs or t.designs[p.design] != art.kind(f):
                         raise HTTPException(422, "请重新生成匹配的示意图")
                     try:
@@ -566,6 +580,8 @@ def create_app(data_dir=None):
             elif act == "bulk":
                 for v in matches:
                     v["decision"] = "MASK"
+        if act not in {"apply_all", "preview", "resume", "reference", "intent"}:
+            t.batch_undo = None
         e.invalidate(t)
         app.state.s.audit(t, "review." + act, "OK")
         return e.view(t)

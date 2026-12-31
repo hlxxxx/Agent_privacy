@@ -31,6 +31,23 @@ export function DesignPanel({ t, active, disabled, apply }: Props) {
   const [approved, approve] = useState(false);
   const url = base(t);
   const original = url + "/art/" + active.kind;
+  const [style, setStyle] = useState(
+    active.art && active.art.length !== 64 ? active.art : active.kind,
+  );
+  const options = {
+    scene: "风景",
+    paragraph: "正文段落",
+    line: "单行文字",
+    portrait: "匿名头像",
+    identity: "身份卡",
+    card: "银行卡",
+    certificate: "证书",
+    contract: "合同",
+    statement: "明细表",
+    document: "文档图标",
+    sheet: "表格图标",
+    slides: "演示图标",
+  };
   const close = () => {
     show(false);
     setSecret("");
@@ -87,24 +104,28 @@ export function DesignPanel({ t, active, disabled, apply }: Props) {
   return (
     <>
       <div className="design-panel">
-        <img
-          src={active.art ? url + "/art/" + active.art : original}
-          alt="示意图样式"
-        />
+        <img src={url + "/art/" + style} alt="示意图样式" />
         <div>
-          <strong>{active.art ? "已替换为示意图" : "本地示意图替换"}</strong>
+          <select
+            aria-label="本地示意图样式"
+            disabled={disabled}
+            value={style}
+            onChange={(e) => setStyle(e.target.value)}
+          >
+            {Object.entries(options).map(([k, label]) => (
+              <option key={k} value={k}>
+                {label}
+              </option>
+            ))}
+          </select>
           <div className="design-actions">
             <button
               className="apply-design"
-              disabled={disabled || active.art === active.kind}
-              onClick={() => apply("illustrate")}
+              disabled={disabled || active.art === style}
+              onClick={() => apply("illustrate", style)}
             >
               <ImagePlus />
-              {active.art === active.kind
-                ? "已用本地样式"
-                : active.art
-                  ? "恢复本地样式"
-                  : "替换此处"}
+              {active.art === style ? "已使用" : "替换此处"}
             </button>
             <button disabled={disabled} onClick={() => show(true)}>
               <Sparkles />

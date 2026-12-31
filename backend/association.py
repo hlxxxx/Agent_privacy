@@ -32,7 +32,7 @@ def rectangles(f, width, height):
     return [expanded(b, width, height) for b in f.get("parts", [f["box"]])]
 
 
-def project(t, replica):
+def project(t, replica, findings=None):
     """Map only reviewed source masks. Pad for pyramid quantisation at thumbnail scale."""
     source = next(m for m in t.media if m["id"] == replica["reference"])
     dest = next(m for m in t.media if m["id"] == replica["target"])
@@ -40,7 +40,7 @@ def project(t, replica):
     sx, sy = (r - x) / source["width"], (b - y) / source["height"]
     pad = math.ceil(max(dest["width"], dest["height"]) / 560)
     parts = []
-    for f in t.findings:
+    for f in t.findings if findings is None else findings:
         if (
             f["target"] != source["id"]
             or not f["box"]

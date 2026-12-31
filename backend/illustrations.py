@@ -8,6 +8,20 @@ from functools import lru_cache
 from PIL import Image, ImageDraw, ImageOps
 
 DOCUMENTS = {"identity", "card", "certificate", "contract"}
+LOCAL_STYLES = {
+    "paragraph",
+    "document",
+    "sheet",
+    "slides",
+    "line",
+    "portrait",
+    "scene",
+    "contract",
+    "statement",
+    "certificate",
+    "card",
+    "identity",
+}
 KINDS = DOCUMENTS | {"portrait", "line", "statement", "scene"}
 
 
@@ -139,6 +153,33 @@ def template(name, accent=None):
             for i in range(6):
                 for x, w in [(89, 123), (255, 89), (411, 97)]:
                     row(x, 167 + i * 43, w, tint if i % 2 else muted, 15)
+    elif name == "paragraph":
+        img.paste(paper, (0, 0, 600, 500))
+        row(174, 42, 252, ink, 18)
+        for i, width in enumerate(
+            [492, 481, 457, 308, 0, 473, 492, 460, 259, 0, 481, 463, 365]
+        ):
+            if width:
+                row(54, 99 + i * 29, width, (191, 204, 220), 11)
+    elif name in {"document", "sheet", "slides"}:
+        color = {
+            "document": (50, 119, 199),
+            "sheet": (28, 151, 110),
+            "slides": (224, 120, 60),
+        }[name]
+        img.paste((249, 249, 249), (0, 0, 600, 500))
+        oval(61, 11, 539, 489, mix(paper, color, 0.13))
+        rect(170, 126, 430, 374, color, 30)
+        if name == "slides":
+            d.pieslice((209, 176, 361, 328), 5, 265, fill=paper)
+            d.pieslice((235, 152, 387, 304), 270, 360, fill=paper)
+        elif name == "sheet":
+            for x in [211, 278, 345]:
+                for y in [177, 236, 295]:
+                    rect(x, y, x + 45, y + 29, paper, 4)
+        else:
+            for i, w in enumerate([125, 181, 181, 150]):
+                row(210, 179 + 44 * i, w, paper, 15)
     elif name == "line":
         img.paste((243, 246, 250), (0, 0, 600, 500))
         for y in range(183, 314):
@@ -171,7 +212,7 @@ def save_design(root, image):
 
 
 def load(root, key):
-    if key in KINDS:
+    if key in KINDS or key in LOCAL_STYLES:
         return template(key)
     if not re.fullmatch("[a-f0-9]{64}", key):
         raise ValueError("无效示意图")

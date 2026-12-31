@@ -18,6 +18,7 @@ import {
 import {
   api,
   ApiError,
+  MAX_IMAGES,
   base,
   defaults,
   platforms,
@@ -201,8 +202,8 @@ function App() {
 
   function add(incoming: File[], index?: number) {
     if (!incoming.length) return;
-    if (index === undefined && files.length + incoming.length > 3) {
-      setToast("单次最多 3 张图片，请减少本次选择");
+    if (index === undefined && files.length + incoming.length > MAX_IMAGES) {
+      setToast(`单次最多 ${MAX_IMAGES} 张图片，请减少本次选择`);
       return;
     }
     const additions = (
@@ -761,7 +762,7 @@ function App() {
             <li>
               <b>添加素材</b>
               <p>
-                粘贴最多 4000 字正文，或添加最多 3
+                粘贴最多 4000 字正文，或添加最多 {MAX_IMAGES}
                 张图片。默认通用检查，可按渠道查看分享建议。将原图和含它的截图一起添加，可以查找重复画面。
               </p>
             </li>

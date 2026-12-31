@@ -51,10 +51,10 @@ export function Canvas(p: Props) {
   };
   const fs = t.findings.filter((f) => f.target === m.id && f.box);
   const pendingOnImage = fs.some((f) => f.decision === "PENDING");
-  const hasArt = fs.some((f) => f.art || f.part_art?.some(Boolean));
+  const hasMasks = fs.some((f) => f.decision === "MASK");
   const inspect = mode === "inspect" || mode === "pan";
   const clean =
-    !original && inspect && !(showMarks ?? (pendingOnImage || !hasArt));
+    !original && inspect && !(showMarks ?? (pendingOnImage || !hasMasks));
   const chosen = fs.find((f) => f.id === selected);
   useEffect(() => {
     // Undo and a changed source can reopen a previously finished image.
@@ -480,7 +480,9 @@ export function Canvas(p: Props) {
         </div>
       )}
       <div
-        className={"canvas-host " + mode + (hasArt ? " with-art" : "")}
+        className={
+          "canvas-host " + mode + (m.width >= m.height ? " landscape" : "")
+        }
         ref={host}
         aria-label="隐私复核画布"
       />

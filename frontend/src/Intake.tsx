@@ -17,7 +17,13 @@ import {
 } from "lucide-react";
 import { Modal, Settings } from "./components";
 import { CropModal } from "./CropModal";
-import { platforms, scenes, type DraftFile, type Intent } from "./types";
+import {
+  MAX_IMAGES,
+  platforms,
+  scenes,
+  type DraftFile,
+  type Intent,
+} from "./types";
 
 type Props = {
   files: DraftFile[];
@@ -217,7 +223,9 @@ export function Intake(p: Props) {
                   <Plus />
                   选择图片
                 </span>
-                <small>JPG、PNG、WebP · 最多 3 张 · 每张 ≤ 10 MB</small>
+                <small>
+                  JPG、PNG、WebP · 最多 {MAX_IMAGES} 张 · 每张 ≤ 10 MB
+                </small>
               </button>
             ) : (
               <div className="selected-files">
@@ -284,7 +292,7 @@ export function Intake(p: Props) {
                     </div>
                   );
                 })}
-                {p.files.length < 3 && (
+                {p.files.length < MAX_IMAGES && (
                   <button className="add-another" onClick={() => pick()}>
                     <ImagePlus />
                     继续添加图片

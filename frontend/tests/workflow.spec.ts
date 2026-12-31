@@ -14,6 +14,7 @@ test.afterEach(async ({ page }) => {
 test("本机合成聊天截图与配文：扫描、复核、导出及清理", async ({
   page,
   context,
+  baseURL,
 }) => {
   const remote: string[] = [],
     exceptions: string[] = [];
@@ -21,7 +22,7 @@ test("本机合成聊天截图与配文：扫描、复核、导出及清理", as
   page.on("request", (r) => {
     if (
       /^https?:/.test(r.url()) &&
-      !r.url().startsWith("http://127.0.0.1:8765/")
+      new URL(r.url()).origin !== new URL(baseURL!).origin
     )
       remote.push(r.url());
   });
@@ -142,6 +143,7 @@ test("缩放补框、按图撤销、原图门禁与修改素材", async ({ page 
   await page.getByRole("button", { name: "放大", exact: true }).click();
   await page.getByRole("button", { name: "补框", exact: true }).click();
   const v = (await page.locator(".canvas-host").boundingBox())!;
+  expect(v.width).toBeGreaterThan(350);
   const x = v.x + v.width * 0.51,
     y = v.y + v.height * 0.68;
   await page.mouse.move(x, y);
@@ -149,6 +151,11 @@ test("缩放补框、按图撤销、原图门禁与修改素材", async ({ page 
   await page.mouse.move(x + 39, y + 28, { steps: 5 });
   await page.mouse.up();
   await expect(page.locator(".active-risk h3")).toHaveText("手动遮挡");
+  await page.getByLabel("本地示意图样式").selectOption("paragraph");
+  await page.getByRole("button", { name: "替换此处" }).click();
+  await expect(page.getByRole("button", { name: "已使用" })).toBeDisabled();
+  await page.getByRole("button", { name: "撤销", exact: true }).click();
+  await expect(page.getByRole("button", { name: "替换此处" })).toBeVisible();
   await page.getByRole("button", { name: "撤销", exact: true }).click();
   await page.getByRole("button", { name: /全部风险项/ }).click();
   await expect(
@@ -283,6 +290,7 @@ test("本地授权样例可选回归：局部处理与两个嵌套副本", async
   await reference.click();
   await expect(reference).toBeChecked();
   await expect(page.locator(".active-risk h3")).toHaveText("身份证区域");
+  await page.locator(".style-options summary").click();
   await page.getByRole("button", { name: "AI 辅助" }).click();
   const modal = page.getByRole("dialog");
   await modal.getByRole("button", { name: "视觉配色" }).click();
@@ -291,15 +299,17 @@ test("本地授权样例可选回归：局部处理与两个嵌套副本", async
     modal.getByRole("button", { name: "发送本次请求" }),
   ).toBeDisabled();
   await modal.getByRole("button", { name: "取消" }).click();
-  await page.getByRole("button", { name: /一键替换本图 4 处/ }).click();
-  await expect(page.getByText("已替换为示意图", { exact: true })).toBeVisible();
+  await page.locator(".style-options summary").click();
+  await page.getByRole("button", { name: /一键处理全部/ }).click();
+  await expect(page.locator(".review-summary")).toContainText("同步 2 处");
+  await expect(page.locator(".review-meter")).toContainText("21 / 21");
   await page.getByRole("button", { name: "显示复核框" }).click();
   await expect(page.getByRole("button", { name: "隐藏复核框" })).toBeVisible();
   await page.getByRole("button", { name: "隐藏复核框" }).click();
-  await page.getByRole("button", { name: "撤销", exact: true }).click();
-  await expect(
-    page.getByRole("button", { name: /一键替换本图 4 处/ }),
-  ).toBeVisible();
+  await page.getByRole("button", { name: "撤销本次处理" }).click();
+  await expect(page.locator(".active-risk h3")).toHaveText("身份证区域");
+  await expect(reference).toBeChecked();
+  await page.locator(".style-options summary").click();
   await page.getByRole("button", { name: "智能局部遮挡" }).click();
   await expect(page.locator(".active-risk .fixed")).toContainText("局部复核");
   for (const button of await page.locator(".copy-strip button").all()) {
@@ -316,4 +326,72 @@ test("本地授权样例可选回归：局部处理与两个嵌套副本", async
       page.getByRole("button", { name: "同步原图遮挡" }),
     ).toBeDisabled();
   }
+});
+
+test("一键覆盖图片和正文，原图对照后仍可整批撤销", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: /体验示例/ }).click();
+  const batch = page.getByRole("button", { name: /一键处理全部/ });
+  await expect(batch).toBeVisible({ timeout: 50000 });
+  await batch.click();
+  await expect(page.locator(".review-summary")).toContainText("正文");
+  await page.getByRole("button", { name: "原图", exact: true }).click();
+  await expect(page.getByRole("button", { name: "确认并导出" })).toBeDisabled();
+  await page.getByRole("button", { name: "脱敏预览", exact: true }).click();
+  await page.locator(".tabs").getByRole("button", { name: "正文" }).click();
+  await expect(page.locator(".text-preview")).toContainText("[手机号已隐藏]");
+  await page.getByRole("button", { name: "撤销本次处理" }).click();
+  await expect(batch).toBeVisible();
+  await page.setViewportSize({ width: 375, height: 812 });
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+  await batch.click();
+  await expect(page.locator(".review-summary")).toContainText("全部处理完毕");
+  await page.getByRole("button", { name: "确认并导出" }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+});
+test("投放截图单图复核可一次完成九项，含业务字段", async ({ page }) => {
+  const paths = process.env.YINJIAN_LOCAL_PAIR;
+  test.skip(!paths, "需本地授权样例");
+  await page.goto("/");
+  await page.locator("input[type=file]").setInputFiles(JSON.parse(paths!)[1]);
+  await page.getByRole("button", { name: "开始扫描" }).click();
+  await expect(page.locator(".review-meter")).toContainText("0 / 9", {
+    timeout: 60000,
+  });
+  const shot = async (key: string) => {
+    if (process.env.YINJIAN_SCREENSHOTS) {
+      await page.waitForTimeout(650);
+      await page.screenshot({
+        path: process.env.YINJIAN_SCREENSHOTS + "/" + key + ".png",
+        fullPage: true,
+      });
+    }
+  };
+  await shot("before");
+  await page.getByRole("button", { name: /一键处理全部/ }).click();
+  await expect(page.locator(".review-meter")).toContainText("9 / 9");
+  await shot("after");
+  await page.getByRole("button", { name: "撤销本次处理" }).click();
+  await expect(page.locator(".review-meter")).toContainText("0 / 9");
+  await page.getByRole("button", { name: /全部风险项/ }).click();
+  await page.locator(".bulk summary").click();
+  await page.getByRole("button", { name: /仅替换本图 4 处/ }).click();
+  await expect(page.locator(".review-meter")).toContainText("7 / 9");
+  await expect(page.locator(".active-risk h3")).toHaveText(/业务/);
+  await shot("partial");
+  await page.getByRole("button", { name: /一键处理全部/ }).click();
+  await expect(page.locator(".review-meter")).toContainText("9 / 9");
+  await page.getByRole("button", { name: "撤销本次处理" }).click();
+  await expect(page.locator(".review-meter")).toContainText("7 / 9");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await shot("small");
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
 });

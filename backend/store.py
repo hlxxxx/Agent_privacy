@@ -37,6 +37,7 @@ class Task:
     generating: bool = False
     coverage: list = field(default_factory=list)
     blocks: dict = field(default_factory=dict)
+    batch_undo: tuple[list, dict] | None = None
     history: dict = field(default_factory=dict)
     files: list = field(default_factory=list)
     progress: str = ""
