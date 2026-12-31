@@ -160,7 +160,7 @@ def move_history(t, target, undo):
     t.findings = [f for f in t.findings if f["target"] != target] + items
 
 
-def apply_all(t):
+def apply_all(t, mask_style=None):
     """Resolve sources first, then map their finished masks onto nested previews."""
     if t.original_view:
         conflict("请先切回脱敏预览")
@@ -171,6 +171,13 @@ def apply_all(t):
         f for f in items if f["box"] and f["decision"] in {"KEEP", "FALSE_POSITIVE"}
     ]
     sizes = {m["id"]: (m["width"], m["height"]) for m in t.media}
+
+    def mask(f):
+        f.update(decision="MASK", mask_style=mask_style or "solid")
+        if mask_style:
+            f.pop("art", None)
+        else:
+            f["art"] = kind(f)
 
     def overlaps_keep(f, rects):
         return any(
@@ -187,7 +194,7 @@ def apply_all(t):
         if not f["box"]:
             f["decision"] = "MASK"
         elif not overlaps_keep(f, [f["box"]]):
-            f.update(decision="MASK", mask_style="solid", art=kind(f))
+            mask(f)
         elif f["category"] in links.CONTAINERS and links.children(items, f):
             # Keep the document visible and require the existing partial-review check.
             f["decision"] = "PARTIAL"
@@ -196,21 +203,15 @@ def apply_all(t):
         if not f.get("reference") or (f["decision"] != "PENDING" and "parts" not in f):
             continue
         pairs = links.project(t, f, items)
-        if pairs and not overlaps_keep(f, [box for box, _ in pairs]):
-            f.update(
-                decision="MASK",
-                mask_style="solid",
-                parts=[box for box, _ in pairs],
-                part_art=[key for _, key in pairs],
-            )
+        if pairs and not overlaps_keep(f, [box for box, _, _ in pairs]):
+            links.sync(f, pairs)
         elif (
             not pairs
             and not overlaps_keep(f, [f["box"]])
             and not any(g["target"] == f["reference"] for g in protected)
         ):
-            f.pop("parts", None)
-            f.pop("part_art", None)
-            f.update(decision="MASK", mask_style="solid", art=kind(f))
+            links.clear_sync(f)
+            mask(f)
 
     changed = {f["target"] for old, f in zip(previous, items, strict=True) if old != f}
     if not changed:

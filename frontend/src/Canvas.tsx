@@ -164,7 +164,7 @@ export function Canvas(p: Props) {
             const [l, top, right, bot] = box;
             const bw = right - l;
             const bh = bot - top;
-            const style = f.mask_style || "solid";
+            const style = f.part_styles?.[index] || f.mask_style || "solid";
             const imgEl = imageRef.current;
             if (
               (style === "mosaic" || style === "blur") &&

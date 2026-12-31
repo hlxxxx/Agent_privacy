@@ -41,8 +41,17 @@ def inspection_report(t):
         action = ACTIONS[f["decision"]]
         if f["category"] in META:
             action = "清除元数据"
-        if "parts" in f:
-            action = "同步示意图" if any(f["part_art"]) else "同步局部遮挡"
+        elif "parts" in f:
+            if all(style == "mosaic" for style in f["part_styles"]):
+                action = "同步马赛克"
+            elif "mosaic" in f["part_styles"]:
+                action = "同步混合样式"
+            else:
+                action = "同步示意图" if any(f["part_art"]) else "同步局部遮挡"
+        elif f["box"] and f["decision"] == "MASK":
+            action = {"solid": "纯色遮挡", "mosaic": "马赛克", "blur": "动感模糊"}[
+                f["mask_style"]
+            ]
         if f.get("art"):
             action = "AI 辅助示意图" if len(f["art"]) == 64 else "示意图替换"
         items[(labels[f["target"]], f["label"], action)] += 1
@@ -88,7 +97,7 @@ small{{color:#52695d}}a{{color:#136148}}li,tr{{break-inside:avoid}}@media print{
 <p>{datetime.fromtimestamp(t.created):%Y-%m-%d %H:%M:%S} 开始 · 至复检完成 {now - t.created:.1f} 秒（含等待） · 检测工具累计 {scanned:.1f} 秒</p>
 <p>{SCENES[t.intent.scene]} · {SCOPES[t.intent.scope]} · 发布平台 {PLATFORMS[t.intent.platform]}</p>
 <h2>本次处理</h2><p>{len(t.media)} 张图片 · {int(bool(t.text))} 份正文 · {len(t.findings)} 个复核项（含手动框与元数据）</p>
-{("<ul>" + "".join(summary) + "</ul><p>区域和内部字段分别计数。同一处内容可能对应多个复核项。示意图仅用于替换，不代表真实资料。</p>") if summary else ""}
+{("<ul>" + "".join(summary) + "</ul><p>区域和内部字段分别计数。同一处内容可能对应多个复核项。</p>") if summary else ""}
 <p>导出文件　{"、".join(files)}</p><table><thead><tr><th>素材</th><th>类别</th><th>决定</th><th>数量</th></tr></thead>
 <tbody>{rows or '<tr><td colspan="4">未发现候选</td></tr>'}</tbody></table>
 <h2>平台提示</h2><ul>{notes or "<li>未选择平台或未匹配所选条目。</li>"}</ul>

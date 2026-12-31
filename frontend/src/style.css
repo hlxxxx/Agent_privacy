@@ -1939,6 +1939,12 @@ dialog.preview-modal .dialog-title {
 .review-actions {
   flex-wrap: wrap;
 }
+.review-actions select {
+  width: auto;
+  padding: 8px 10px;
+  min-height: 40px;
+  font-weight: 550;
+}
 .review-actions button {
   min-height: 40px;
 }
@@ -2054,8 +2060,15 @@ dialog.preview-modal .dialog-title {
     min-height: 36px;
     font-size: 13px;
   }
+  .review-actions select {
+    font-size: 13px;
+    width: auto;
+    min-height: 36px;
+    padding: 6px 5px;
+  }
   .review-actions .primary {
     flex: 1;
+    white-space: nowrap;
   }
   .review-title {
     row-gap: 12px;

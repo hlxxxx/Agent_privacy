@@ -100,6 +100,8 @@ export function Review({
   const active =
     all.find((f) => f.id === selected) ??
     all.find((f) => f.target === tab && f.decision === "PENDING");
+  const [batchStyle, chooseBatchStyle] = useState("mosaic");
+  const hasPendingImage = all.some((f) => f.box && f.decision === "PENDING");
   const [batchVersion, refreshCanvas] = useState(0);
   const [batchResult, setBatchResult] = useState("");
   const metadata = (f: Finding) => ["gps", "exif"].includes(f.category);
@@ -147,7 +149,16 @@ export function Review({
     ...(t.text || !t.media.length || t.history.TEXT ? ["TEXT"] : []),
   ];
   async function batch(action: "apply_all" | "undo_all") {
-    if (!(await edit({ action }))) return;
+    if (
+      !(await edit({
+        action,
+        mask_style:
+          action === "apply_all" && batchStyle === "mosaic"
+            ? "mosaic"
+            : undefined,
+      }))
+    )
+      return;
     select("");
     focus(0);
     filterBy("");
@@ -212,7 +223,7 @@ export function Review({
   const latestManual = useRef(false);
   async function modify(op: Record<string, unknown>) {
     latestManual.current = op.action === "add";
-    await edit(op);
+    await edit(op.action === "add" ? { mask_style: "mosaic", ...op } : op);
   }
   useEffect(() => {
     if (latestManual.current) {
@@ -287,13 +298,14 @@ export function Review({
     parts.push(chars.slice(pos).join(""));
     return parts;
   };
-  async function change(f: Finding, decision: string) {
+  async function change(f: Finding, decision: string, mask_style?: string) {
     if (
       !(await edit({
         action: "decision",
         id: f.id,
         target: f.target,
         decision,
+        mask_style,
       }))
     )
       return;
@@ -327,7 +339,14 @@ export function Review({
     return ok;
   }
   async function assist(f: Finding, action: "smart" | "sync") {
-    if (await edit({ action, target: f.target, id: f.id })) {
+    if (
+      await edit({
+        action,
+        target: f.target,
+        id: f.id,
+        mask_style: action === "smart" ? "mosaic" : undefined,
+      })
+    ) {
       focus((n) => n + 1);
       say("请放大检查处理结果，可撤销或重新选择。");
     }
@@ -403,6 +422,17 @@ export function Review({
               <Undo2 />
               撤销本次处理
             </button>
+          )}
+          {hasPendingImage && (
+            <select
+              aria-label="批量图片处理方式"
+              disabled={busy || original}
+              value={batchStyle}
+              onChange={(ev) => chooseBatchStyle(ev.target.value)}
+            >
+              <option value="mosaic">马赛克</option>
+              <option value="illustration">示意图</option>
+            </select>
           )}
           {!!pending && (
             <button
@@ -661,7 +691,14 @@ export function Review({
               )}
               {active.decision !== "PENDING" && (
                 <small className="fixed">
-                  {active.art ? "已替换为示意图" : decisions[active.decision]}
+                  {active.art
+                    ? "已替换为示意图"
+                    : active.decision === "MASK" &&
+                        active.box &&
+                        !active.reference &&
+                        active.mask_style === "mosaic"
+                      ? "已打马赛克"
+                      : decisions[active.decision]}
                 </small>
               )}
               {active.reference && (
@@ -674,7 +711,7 @@ export function Review({
                         ? "已同步 " +
                           active.mask_parts.length +
                           " 个区域，请放大检查边缘。"
-                        : "同步原图的示意图和遮挡位置。其他遮挡转换为纯色，请核对浮层与边缘。"}
+                        : "同步原图的马赛克、示意图和纯色遮挡。模糊会转为纯色，请核对边缘。"}
                   </p>
                   <button
                     disabled={busy || original || !active.can_sync}
@@ -712,7 +749,21 @@ export function Review({
                 </button>
               ) : (
                 <div className="decision">
-                  {preferred && !active.art ? (
+                  {preferred &&
+                  !active.art &&
+                  active.decision !== "MASK" &&
+                  batchStyle === "mosaic" ? (
+                    <button
+                      className="primary"
+                      disabled={busy || original}
+                      onClick={() => change(active, "MASK", "mosaic")}
+                    >
+                      <ScanLine />
+                      整块打码
+                    </button>
+                  ) : preferred &&
+                    !active.art &&
+                    batchStyle === "illustration" ? (
                     <button
                       className="primary"
                       disabled={busy || original}
@@ -787,6 +838,7 @@ export function Review({
                   />
                   {fields.length > 0 && (
                     <button
+                      title="仅对框内待处理字段打马赛克"
                       disabled={busy || original}
                       onClick={() => assist(active, "smart")}
                     >
@@ -840,7 +892,13 @@ export function Review({
                     active.category !== "manual" && (
                       <button
                         disabled={busy || original}
-                        onClick={() => change(active, "MASK")}
+                        onClick={() =>
+                          change(
+                            active,
+                            "MASK",
+                            active.art ? "solid" : undefined,
+                          )
+                        }
                       >
                         {active.art ? "改用纯色块" : "整块遮挡"}
                       </button>

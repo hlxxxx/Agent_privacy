@@ -812,3 +812,63 @@ def test_nine_image_limit(client):
     assert upload(c, images=[picture()] * 10).status_code in (400, 422)
     t = finish(c, upload(c, images=[picture()] * 9).json())
     assert len(t["media"]) == 9 and t["state"] == "REVIEW_REQUIRED"
+
+
+def test_mosaic_batch_includes_replicas_without_replacing_pixels_outside_masks(client):
+    from backend.domain import finding
+    from backend.exporting import apply_mosaic
+    from PIL import ImageChops
+
+    c = client
+    # Use a coloured gradient so both solid replacement and whole-preview
+    # pixelation are detectable even in otherwise featureless thumbnails.
+    image = Image.linear_gradient("L").resize((160, 110)).convert("RGB")
+    buf = io.BytesIO()
+    image.save(buf, "PNG")
+    t = finish(c, upload(c, images=[buf.getvalue()] * 2).json())
+    src, dest = [m["id"] for m in t["media"]]
+    field = finding("card", src, box=[30, 22, 99, 78])
+    copy = dict(finding("replica", dest, box=[10, 11, 126, 93]), reference=src)
+    c.app.state.s.tasks[t["id"]].findings = [field, copy]
+    t = edit(c, t, "apply_all", mask_style="mosaic")
+    a, b = t["findings"]
+    assert not a.get("art") and a["mask_style"] == "mosaic"
+    assert b["part_styles"] == ["mosaic"] and not any(b["part_art"])
+    assert t["can_undo_all"]
+    t = edit(c, t, "style", target=src, id=a["id"], mask_style="solid")
+    assert t["findings"][1]["stale"]
+    t = edit(c, t, "sync", target=dest, id=b["id"])
+    assert t["findings"][1]["part_styles"] == ["solid"]
+    t = edit(c, t, "style", target=src, id=a["id"], mask_style="mosaic")
+    t = edit(c, t, "sync", target=dest, id=b["id"])
+    result = deliver(c, t)
+    assert result["state"] == "EXPORTED"
+    for file, box in zip(
+        result["files"], [a["mask_box"], b["mask_parts"][0]], strict=True
+    ):
+        actual = Image.open(
+            io.BytesIO(c.get(path(result, "downloads/" + file)).content)
+        )
+        expected = image.copy()
+        apply_mosaic(expected, box)
+        assert ImageChops.difference(actual, expected).getbbox() is None
+        assert ImageChops.difference(actual, image).getbbox()
+    report = c.get(path(result, "report")).text
+    assert "同步马赛克" in report and "示意图替换" not in report
+
+
+def test_financial_detail_keeps_sheet_and_mosaics_fields_only(client):
+    from backend.domain import finding
+
+    c = client
+    t = finish(c, upload(c, images=[picture()]).json())
+    src = t["media"][0]["id"]
+    area = finding("statement", src, box=[5, 5, 156, 102])
+    amount = finding("amount", src, box=[95, 35, 146, 48])
+    name = finding("company", src, box=[11, 12, 110, 23])
+    c.app.state.s.tasks[t["id"]].findings = [area, amount, name]
+    t = edit(c, t, "smart", target=src, id=area["id"], mask_style="mosaic")
+    sheet, *fields = t["findings"]
+    assert sheet["decision"] == "PARTIAL" and not sheet.get("art")
+    assert all(f["mask_style"] == "mosaic" and f["decision"] == "MASK" for f in fields)
+    assert any(a["id"] == "local-" + area["id"] for a in t["acks"])

@@ -289,6 +289,7 @@ test("本地授权样例可选回归：局部处理与两个嵌套副本", async
   const reference = page.getByLabel(/图 1 仅作参考/);
   await reference.click();
   await expect(reference).toBeChecked();
+  await expect(page.getByLabel("批量图片处理方式")).toHaveValue("mosaic");
   await expect(page.locator(".active-risk h3")).toHaveText("身份证区域");
   await page.locator(".style-options summary").click();
   await page.getByRole("button", { name: "AI 辅助" }).click();
@@ -303,6 +304,23 @@ test("本地授权样例可选回归：局部处理与两个嵌套副本", async
   await page.getByRole("button", { name: /一键处理全部/ }).click();
   await expect(page.locator(".review-summary")).toContainText("同步 2 处");
   await expect(page.locator(".review-meter")).toContainText("21 / 21");
+  const masks = await page.evaluate(async () => {
+    const t = await (
+      await fetch("/v1/tasks/" + sessionStorage.getItem("yj-task"))
+    ).json();
+    return t.findings
+      .filter((f: any) => f.box)
+      .map((f: any) => ({
+        styles: f.part_styles ?? [f.mask_style],
+        art: f.art || f.part_art?.some(Boolean),
+      }));
+  });
+  expect(masks.length).toBeGreaterThan(0);
+  expect(
+    masks.every(
+      (m: any) => !m.art && m.styles.every((s: string) => s === "mosaic"),
+    ),
+  ).toBeTruthy();
   await page.getByRole("button", { name: "显示复核框" }).click();
   await expect(page.getByRole("button", { name: "隐藏复核框" })).toBeVisible();
   await page.getByRole("button", { name: "隐藏复核框" }).click();

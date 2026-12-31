@@ -421,7 +421,7 @@ def create_app(data_dir=None):
         e.ensure_edit(t, p.revision)
         target, act = p.target, p.action
         if act == "apply_all":
-            e.apply_all(t)
+            e.apply_all(t, p.mask_style)
         elif act == "undo_all":
             if not t.batch_undo:
                 e.conflict("没有可撤销的批量处理")
@@ -525,15 +525,10 @@ def create_app(data_dir=None):
                 if not f.get("reference") or not (parts := links.project(t, f)):
                     raise HTTPException(422, "请先在原图处理需要同步的内容")
             if act == "style" and "parts" in f:
-                raise HTTPException(422, "同步遮挡只使用纯色块")
+                raise HTTPException(422, "同步区域的样式请在原图中修改")
             e.checkpoint(t, target)
             if act == "sync":
-                f.update(
-                    decision="MASK",
-                    parts=[r for r, _ in parts],
-                    part_art=[key for _, key in parts],
-                    mask_style="solid",
-                )
+                links.sync(f, parts)
             elif act in {"illustrate", "illustrate_all"}:
                 for item in group:
                     item.update(
@@ -551,7 +546,9 @@ def create_app(data_dir=None):
                 f["decision"] = "PARTIAL"
                 for field in fields:
                     if field["decision"] == "PENDING":
-                        field.update(decision="MASK", mask_style="solid")
+                        field.update(
+                            decision="MASK", mask_style=p.mask_style or "solid"
+                        )
             elif act == "add":
                 t.findings.append(
                     finding(
@@ -563,8 +560,7 @@ def create_app(data_dir=None):
                 )
             elif act == "box":
                 if "parts" in f or f["decision"] == "PARTIAL":
-                    f.pop("parts", None)
-                    f.pop("part_art", None)
+                    links.clear_sync(f)
                     f["decision"] = "PENDING"
                 f["box"] = p.box
             elif act == "style":
@@ -573,10 +569,11 @@ def create_app(data_dir=None):
             elif act == "delete":
                 t.findings.remove(f)
             elif act == "decision":
-                f.pop("parts", None)
-                f.pop("part_art", None)
+                links.clear_sync(f)
                 f.pop("art", None)
                 f["decision"] = p.decision
+                if f["box"] and p.decision == "MASK" and p.mask_style:
+                    f["mask_style"] = p.mask_style
             elif act == "bulk":
                 for v in matches:
                     v["decision"] = "MASK"

@@ -41,6 +41,7 @@ export type Finding = {
   kind?: string;
   art?: string;
   part_art?: string[];
+  part_styles?: MaskStyle[];
   reference?: string;
   can_sync?: boolean;
   stale?: boolean;

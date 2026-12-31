@@ -58,13 +58,32 @@ def project(t, replica, findings=None):
                     min(dest["height"], y + math.ceil(d * sy) + pad),
                 ],
                 f.get("art", ""),
+                "mosaic" if f.get("mask_style") == "mosaic" else "solid",
             )
         )
     return sorted(parts)
 
 
+def sync(f, parts):
+    f.pop("art", None)
+    f.update(
+        decision="MASK",
+        mask_style="solid",
+        parts=[r for r, _, _ in parts],
+        part_art=[key for _, key, _ in parts],
+        part_styles=[style for _, _, style in parts],
+    )
+
+
+def clear_sync(f):
+    for key in ("parts", "part_art", "part_styles"):
+        f.pop(key, None)
+
+
 def stale(t, f):
-    return "parts" in f and project(t, f) != list(zip(f["parts"], f["part_art"]))
+    return "parts" in f and project(t, f) != list(
+        zip(f["parts"], f["part_art"], f["part_styles"], strict=True)
+    )
 
 
 def same_region(a, b):

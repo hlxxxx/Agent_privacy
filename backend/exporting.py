@@ -65,14 +65,21 @@ def apply_motion_blur(out, rect):
     out.paste(Image.fromarray(blended), (x, y))
 
 
+def mask_layers(masks, size):
+    # A thumbnail may combine mosaic, opaque and illustrated masks. Never
+    # mosaic the whole preview when just a few source fields were selected.
+    for f in masks:
+        boxes = rectangles(f, *size)
+        styles = f.get("part_styles", [f.get("mask_style", "solid")])
+        keys = f.get("part_art", [f.get("art", "")])
+        for rect, style, key in zip(boxes, styles, keys, strict=True):
+            yield f, rect, style, key
+
+
 def opaque_layers(masks, size):
     layers = []
-    for f in masks:
-        if f.get("mask_style", "solid") != "solid":
-            continue
-        boxes = rectangles(f, *size)
-        keys = f.get("part_art", [f.get("art", "")])
-        for rect, key in zip(boxes, keys, strict=True):
+    for _, rect, style, key in mask_layers(masks, size):
+        if style == "solid":
             x, y, r, b = rect
             layers.append((rect, key, (r - x) * (b - y)))
     # Larger replacement tiles cover their own field placeholders. Explicit solid masks win.
@@ -104,9 +111,7 @@ def render(root, media, text, findings):
             for f in findings
             if f["target"] == m["id"] and f["decision"] == "MASK" and f["box"]
         ]
-        for f in masks:
-            rect = expanded(f["box"], *out.size)
-            style = f.get("mask_style", "solid")
+        for _, rect, style, _ in mask_layers(masks, out.size):
             if style == "mosaic":
                 apply_mosaic(out, rect)
             elif style == "blur":
@@ -142,18 +147,17 @@ def verify_image(path, m, findings):
         if any(f.get("art") or any(f.get("part_art", [])) for f in masks):
             expected = Image.new("RGB", image.size)
             paint_opaque(expected, path.parents[1], masks)
-        for f in masks:
-            for rect in rectangles(f, *image.size):
-                verify_patch(image, orig_im, rect, f, target, expected)
-                regions.append((expanded(rect, *image.size), f))
+        for f, rect, style, _ in mask_layers(masks, image.size):
+            verify_patch(image, orig_im, rect, f, target, expected, style=style)
+            regions.append((expanded(rect, *image.size), f))
     if not masks:
         return
     verify_ocr(path, target, related, masks, regions)
 
 
-def verify_patch(image, orig_im, rect, f, target, expected=None):
+def verify_patch(image, orig_im, rect, f, target, expected=None, *, style=None):
     patch = image.crop(rect)
-    style = f.get("mask_style", "solid")
+    style = style or f.get("mask_style", "solid")
     if style == "solid":
         if ImageChops.difference(
             patch,
@@ -161,7 +165,7 @@ def verify_patch(image, orig_im, rect, f, target, expected=None):
         ).getbbox():
             raise VerificationError(target, "确认区域未完全覆盖", f["id"])
     else:
-        orig_patch = orig_im.convert("RGB").crop(rect)
+        orig_patch = orig_im.crop(rect).convert("RGB")
         uniform = not ImageChops.difference(
             orig_patch, Image.new("RGB", orig_patch.size, orig_patch.getpixel((0, 0)))
         ).getbbox()
