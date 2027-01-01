@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter
+from functools import lru_cache
 import json
 from pathlib import Path
 import random
@@ -26,15 +27,34 @@ KINDS = (
 CATEGORIES = ("phone", "id", "face", "qr")
 
 
-def font(size):
-    for path in [
-        "/System/Library/Fonts/PingFang.ttc",
-        "C:/Windows/Fonts/msyh.ttc",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-    ]:
-        if Path(path).exists():
-            return ImageFont.truetype(path, size)
+@lru_cache(maxsize=1)
+def font_path():
+    candidates = [
+        Path("/System/Library/Fonts/PingFang.ttc"),
+        Path("/System/Library/Fonts/Supplemental/PingFang.ttc"),
+    ]
+    assets = Path("/System/Library/AssetsV2")
+    if assets.exists():
+        # macOS Sequoia and newer store PingFang under MobileAsset Font bundles.
+        candidates.extend(
+            sorted(assets.glob("com_apple_MobileAsset_Font*/*/AssetData/PingFang.ttc"))
+        )
+    candidates.extend(
+        [
+            Path("/System/Library/Fonts/Hiragino Sans GB.ttc"),
+            Path("/System/Library/Fonts/STHeiti Medium.ttc"),
+            Path("C:/Windows/Fonts/msyh.ttc"),
+            Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
+        ]
+    )
+    for path in candidates:
+        if path.exists():
+            return str(path)
     raise RuntimeError("请安装系统中文字体（苹方、微软雅黑或 Noto Sans CJK）")
+
+
+def font(size):
+    return ImageFont.truetype(font_path(), size)
 
 
 def card_number(serial):

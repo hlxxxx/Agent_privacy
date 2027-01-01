@@ -872,3 +872,101 @@ def test_financial_detail_keeps_sheet_and_mosaics_fields_only(client):
     assert sheet["decision"] == "PARTIAL" and not sheet.get("art")
     assert all(f["mask_style"] == "mosaic" and f["decision"] == "MASK" for f in fields)
     assert any(a["id"] == "local-" + area["id"] for a in t["acks"])
+
+
+def test_motion_blur_inner_coverage_and_non_solid_tamper_detection(client):
+    from backend import exporting
+    from PIL import ImageChops, ImageDraw
+
+    # High-contrast pattern to verify zero raw-pixel bleed inside the inner target box.
+    base = Image.new("RGB", (160, 120), "white")
+    draw = ImageDraw.Draw(base)
+    for x in range(20, 140, 8):
+        draw.rectangle((x, 25, x + 3, 95), fill="black")
+    buf = io.BytesIO()
+    base.save(buf, "PNG")
+
+    c = client
+    t = finish(c, upload(c, images=[buf.getvalue()]).json())
+    mid = t["media"][0]["id"]
+    t = edit(c, t, "add", target=mid, box=[36, 36, 124, 84], mask_style="blur")
+    t = deliver(c, t)
+    assert t["state"] == "EXPORTED"
+
+    internal = c.app.state.s.tasks[t["id"]]
+    out_path = internal.path / "exports" / t["files"][0]
+    with Image.open(out_path) as out_im:
+        # Core box [36, 36, 124, 84] sits inside the 4px expanded rect [32, 32, 128, 88]
+        # and must not match the unblurred stripes anywhere.
+        assert ImageChops.difference(
+            out_im.crop((36, 36, 124, 84)), base.crop((36, 36, 124, 84))
+        ).getbbox()
+        out_im.load()
+        # Tampering with even one pixel inside a blur/mosaic region must fail verification.
+        out_im.putpixel((60, 60), (255, 0, 0))
+        out_im.save(out_path)
+    with pytest.raises(exporting.VerificationError):
+        exporting.verify_image(out_path, internal.media[0], internal.findings)
+
+
+def test_vision_finding_digest_cancel_and_local_audit_mode(client, monkeypatch):
+    from hashlib import sha256
+    import sqlite3
+    from backend.provider import ModelProvider
+
+    p = ModelProvider()
+    p.name = "qwen3-vl:2b"
+    p.checked = time.monotonic()
+    vision_calls = []
+
+    def fake_chat(prompt, *, image_b64=None, prefill="[", max_tokens=512):
+        if image_b64:
+            vision_calls.append(1)
+            return json.dumps(
+                [{"category": "phone", "text": PHONE, "bbox": [100, 100, 500, 260]}]
+            )
+        return "[]"
+
+    monkeypatch.setattr(p, "_chat", fake_chat)
+    img_path = c_tmp = client.app.state.s.root / "vision_sample.png"
+    Image.open(io.BytesIO(picture())).save(c_tmp)
+
+    # Cancellation callback aborts before sending the vision request.
+    assert p.analyze_image(img_path, 160, 110, cancel=lambda: True) == []
+    assert not vision_calls
+
+    hits = p.analyze_image(img_path, 160, 110, cancel=lambda: False)
+    assert len(hits) == 1 and len(vision_calls) == 1
+    assert hits[0]["value_digest"] == sha256(PHONE.encode()).hexdigest()
+
+    # Verify scan logs local mode and model events in SQLite audit without leaking PII.
+    monkeypatch.setattr(client.app.state.s, "provider", p)
+    monkeypatch.setattr(p, "theme", lambda *a: "contacts")
+    t = finish(client, upload(client, "测试文本", [picture()]).json())
+    assert t["state"] == "REVIEW_REQUIRED"
+    db_path = client.app.state.s.root / "audit.sqlite"
+    with sqlite3.connect(db_path) as conn:
+        rows = conn.execute(
+            "select event, mode from audit where task_id=?", (t["id"],)
+        ).fetchall()
+    events = {ev: mode for ev, mode in rows}
+    assert events.get("model.text") == "local"
+    assert events.get("model.vision") == "local"
+    assert events.get("ocr.detect") == "local"
+    assert PHONE.encode() not in db_path.read_bytes()
+
+
+def test_evaluation_font_and_idempotent_offline_install(monkeypatch):
+    import sys
+    from backend import offline
+    from evaluation import run as eval_run
+
+    eval_run.font_path.cache_clear()
+    assert eval_run.font(20) is not None
+
+    hooks = []
+    monkeypatch.setattr(offline, "_installed", False)
+    monkeypatch.setattr(sys, "addaudithook", lambda fn: hooks.append(fn))
+    offline.install()
+    offline.install()
+    assert hooks == [offline.loopback_only]

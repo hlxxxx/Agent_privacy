@@ -302,6 +302,7 @@ async def check(store, t, target, tool):
 
 async def scan(store, t, retry=None):
     try:
+        t.model_active = await asyncio.to_thread(store.provider.status)
         if retry:
             existing = {f["id"] for f in t.findings}
             target, tool = retry
@@ -344,10 +345,20 @@ async def scan(store, t, retry=None):
             if retry and (coverage(t, target, tool) or {}).get("status") == "OK":
                 continue
             await check(store, t, target, tool)
-        if await asyncio.to_thread(store.provider.status):
-            if t.text and (not retry or retry == ("TEXT", "pii.scan")):
+        if t.model_active:
+            is_cancelled = lambda: store.tasks.get(t.id) is not t
+            if (
+                t.text
+                and (not retry or retry == ("TEXT", "pii.scan"))
+                and not is_cancelled()
+            ):
                 t.progress = "正文 · 正在调用本地模型识别"
-                for hit in await asyncio.to_thread(store.provider.extract_text, t.text):
+                started = time.monotonic()
+                hits = await asyncio.to_thread(store.provider.extract_text, t.text)
+                store.audit(
+                    t, "model.text", "OK", int((time.monotonic() - started) * 1000)
+                )
+                for hit in hits:
                     sa, sb = hit["span"]
                     if any(
                         sa < f["span"][1] and sb > f["span"][0]
@@ -357,18 +368,25 @@ async def scan(store, t, retry=None):
                         continue
                     t.findings.append({**hit, "source": "model.text"})
             for m in t.media:
+                if is_cancelled():
+                    return
                 mid = m["id"]
                 if retry and retry[0] != mid:
                     continue
                 if not counted(t, mid):
                     continue
                 t.progress = name_of(t, mid) + " · 正在调用本地模型看图识字"
+                started = time.monotonic()
                 hits = await asyncio.to_thread(
                     store.provider.analyze_image,
                     t.path / (mid + ".png"),
                     m["width"],
                     m["height"],
                     t.blocks.get(mid, []),
+                    is_cancelled,
+                )
+                store.audit(
+                    t, "model.vision", "OK", int((time.monotonic() - started) * 1000)
                 )
                 for hit in hits:
                     box = hit.get("box")
@@ -428,6 +446,8 @@ def start_scan(store, t, retry=None):
         t.coverage = []
         t.blocks = {}
         t.history = {}
+        t.theme = None
+        t.model_active = False
     t.token = t.problem = None
     t.progress = "正在准备本地检查"
     store.transition(t, "SCANNING")

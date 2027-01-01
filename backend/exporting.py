@@ -39,24 +39,25 @@ def apply_motion_blur(out, rect):
     px0, py0 = max(0, x - pad), max(0, y - pad)
     px1, py1 = min(width, r + pad), min(height, b + pad)
     patch = np.array(out.crop((px0, py0, px1, py1)))
-    kx = max(21, min(141, (w // 2) | 1))
+    kx = max(25, min(151, (max(w, h) // 2) | 1))
     kernel = np.zeros((1, kx), dtype=np.float32)
     kernel[0, :] = 1.0 / kx
     blurred = cv2.filter2D(patch, -1, kernel, borderType=cv2.BORDER_REPLICATE)
-    gy = max(5, min(31, (h // 10) | 1))
+    gy = max(9, min(41, (min(w, h) // 4) | 1))
     blurred = cv2.GaussianBlur(blurred, (1, gy), 0)
     lx, ly = x - px0, y - py0
     blurred_crop = blurred[ly : ly + h, lx : lx + w]
     orig_crop = patch[ly : ly + h, lx : lx + w]
-    if min(w, h) >= 12:
+    # Keep mask=1.0 across the entire inner target box; confine feathering to the 4px expansion rim.
+    rim = min(4, min(w, h) // 4)
+    if min(w, h) >= 12 and rim > 0:
         mask = np.ones((h, w), dtype=np.float32)
-        feather = max(4, min(28, min(w, h) // 6))
-        k = (feather * 2) | 1
-        mask[:feather, :] *= np.linspace(0.25, 1.0, feather, dtype=np.float32)[:, None]
-        mask[-feather:, :] *= np.linspace(1.0, 0.25, feather, dtype=np.float32)[:, None]
-        mask[:, :feather] *= np.linspace(0.25, 1.0, feather, dtype=np.float32)[None, :]
-        mask[:, -feather:] *= np.linspace(1.0, 0.25, feather, dtype=np.float32)[None, :]
-        mask = cv2.GaussianBlur(mask, (k, k), 0)[..., None]
+        ramp = np.linspace(0.35, 1.0, rim, dtype=np.float32)
+        mask[:rim, :] *= ramp[:, None]
+        mask[-rim:, :] *= ramp[::-1, None]
+        mask[:, :rim] *= ramp[None, :]
+        mask[:, -rim:] *= ramp[None, ::-1]
+        mask = mask[..., None]
         blended = np.clip(
             blurred_crop * mask + orig_crop * (1.0 - mask), 0, 255
         ).astype(np.uint8)
@@ -147,15 +148,36 @@ def verify_image(path, m, findings):
         if any(f.get("art") or any(f.get("part_art", [])) for f in masks):
             expected = Image.new("RGB", image.size)
             paint_opaque(expected, path.parents[1], masks)
+        # Deterministically replay mosaic/blur masks so partial rendering or pixel tampering fails.
+        expected_masked = None
+        if any(style != "solid" for _, _, style, _ in mask_layers(masks, image.size)):
+            expected_masked = orig_im.convert("RGB")
+            for _, r_box, r_style, _ in mask_layers(masks, image.size):
+                if r_style == "mosaic":
+                    apply_mosaic(expected_masked, r_box)
+                elif r_style == "blur":
+                    apply_motion_blur(expected_masked, r_box)
+            paint_opaque(expected_masked, path.parents[1], masks)
         for f, rect, style, _ in mask_layers(masks, image.size):
-            verify_patch(image, orig_im, rect, f, target, expected, style=style)
+            verify_patch(
+                image,
+                orig_im,
+                rect,
+                f,
+                target,
+                expected,
+                expected_masked=expected_masked,
+                style=style,
+            )
             regions.append((expanded(rect, *image.size), f))
     if not masks:
         return
     verify_ocr(path, target, related, masks, regions)
 
 
-def verify_patch(image, orig_im, rect, f, target, expected=None, *, style=None):
+def verify_patch(
+    image, orig_im, rect, f, target, expected=None, *, expected_masked=None, style=None
+):
     patch = image.crop(rect)
     style = style or f.get("mask_style", "solid")
     if style == "solid":
@@ -165,6 +187,10 @@ def verify_patch(image, orig_im, rect, f, target, expected=None, *, style=None):
         ).getbbox():
             raise VerificationError(target, "确认区域未完全覆盖", f["id"])
     else:
+        if expected_masked and ImageChops.difference(
+            patch, expected_masked.crop(rect)
+        ).getbbox():
+            raise VerificationError(target, "确认区域未完成遮挡处理", f["id"])
         orig_patch = orig_im.crop(rect).convert("RGB")
         uniform = not ImageChops.difference(
             orig_patch, Image.new("RGB", orig_patch.size, orig_patch.getpixel((0, 0)))

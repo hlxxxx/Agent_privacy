@@ -45,6 +45,7 @@ class Task:
     token: dict | None = None
     job: asyncio.Task | None = None
     theme: str | None = None
+    model_active: bool = False
 
     @property
     def path(self):
@@ -94,7 +95,7 @@ class Store:
                 event,
                 status,
                 int(ms),
-                "local" if t.theme else "basic",
+                "local" if (t.model_active or t.theme) else "basic",
                 external,
             ),
         )

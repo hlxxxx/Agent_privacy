@@ -58,5 +58,11 @@ def loopback_only(event, args):
     raise PermissionError("本地模式禁止解析远程端点")
 
 
+_installed = False
+
+
 def install():
-    sys.addaudithook(loopback_only)
+    global _installed
+    if not _installed:
+        sys.addaudithook(loopback_only)
+        _installed = True

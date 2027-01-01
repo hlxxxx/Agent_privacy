@@ -83,6 +83,10 @@ class Retry(Strict):
 def create_app(data_dir=None):
     @asynccontextmanager
     async def lifespan(app):
+        if data_dir is None:
+            from . import offline
+
+            offline.install()
         app.state.s = Store(data_dir or os.getenv("YINJIAN_DATA", ROOT / ".runtime"))
         app.state.secret = secrets.token_urlsafe(32)
         clean = asyncio.create_task(app.state.s.janitor())

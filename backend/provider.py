@@ -65,7 +65,7 @@ class ModelProvider:
         port = int(
             os.getenv("YINJIAN_MODEL_PORT", "11434" if self.api == "ollama" else "1234")
         )
-        self.infer_timeout = int(os.getenv("YINJIAN_MODEL_TIMEOUT", "90"))
+        self.infer_timeout = int(os.getenv("YINJIAN_MODEL_TIMEOUT", "25"))
         self.base = f"http://127.0.0.1:{port}"
         self.client = build_opener(ProxyHandler({}), NoRedirect())
         self.name = None
@@ -244,8 +244,8 @@ class ModelProvider:
                 out.append(finding(cat, span=span, value=val))
         return out
 
-    def analyze_image(self, image_path, width, height, ocr_blocks=()):
-        if not self.status():
+    def analyze_image(self, image_path, width, height, ocr_blocks=(), cancel=None):
+        if not self.status() or (cancel and cancel()):
             return []
         out = []
         # 1. Textual entity extraction on OCR lines, mapped back to exact character boxes.
@@ -299,7 +299,7 @@ class ModelProvider:
                         )
 
         # 2. Direct vision scan for handwritten signatures or text missed by OCR.
-        if not self.has_vision:
+        if not self.has_vision or (cancel and cancel()):
             return out
         try:
             with Image.open(image_path) as im:
@@ -349,5 +349,10 @@ class ModelProvider:
                 continue
             if any(intersects(px_box, f["box"]) for f in out if f.get("box")):
                 continue
-            out.append(finding(cat, "IMAGE", box=px_box, value=val))
+            out.append(
+                {
+                    **finding(cat, "IMAGE", box=px_box, value=val),
+                    "value_digest": sha256(val.encode()).hexdigest(),
+                }
+            )
         return out
