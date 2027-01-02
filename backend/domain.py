@@ -137,7 +137,7 @@ def finding(
 
 
 SURNAMES = (
-    "欧阳|上官|司徒|诸葛|东方|皇甫|令狐|慕容|司马|夏侯|宇文|长孙|公孙|轩辕|司空|闻人|赫连|尉迟|"
+    "(?:欧阳|上官|司徒|诸葛|东方|皇甫|令狐|慕容|司马|夏侯|宇文|长孙|公孙|轩辕|司空|闻人|赫连|尉迟|"
     "[赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦尤许何吕施张孔曹严华金魏陶姜戚谢邹喻柏水窦章云苏潘葛奚范彭郎"
     "鲁韦昌马苗凤花方俞任袁柳鲍史唐费廉岑薛雷贺倪汤滕殷罗毕郝邬安常乐于时傅皮卞齐康伍余元卜顾孟平黄和穆"
     "萧尹姚邵湛汪祁毛禹狄米贝明臧计伏成戴谈宋茅庞熊纪舒屈项祝董梁杜阮蓝闵席季麻强贾路娄危江童颜郭梅盛林"
@@ -145,7 +145,7 @@ SURNAMES = (
     "荀羊惠甄曲家封储靳松井段富巫乌焦巴弓牧山谷车侯全班仰秋仲伊宫宁仇暴甘厉祖武符刘景詹束龙叶幸司韶黎薄"
     "印宿白怀蒲索咸籍赖卓屠蒙池乔阴能苍双闻莘党翟谭贡劳姬申扶堵冉宰雍桑桂牛寿通边扈燕冀浦尚农温别庄晏柴"
     "瞿阎充慕连茹习艾鱼容向古易慎戈廖庾居衡步都耿满弘匡国文寇广禄东欧沃利蔚越隆师巩聂晁敖融冷辛阚那简饶"
-    "空曾毋沙鞠须丰巢关相查后荆红游竺权盖益桓公]"
+    "空曾毋沙鞠须丰巢关相查后荆红游竺权盖益桓公])"
 )
 NAME_PREFIX_RE = re.compile(
     r"(?:姓名|名字|开票人|收款人|复核人?|制单人?|经办人|审核人?|审批人?|申请人?|签字|签名|联系人|收件人|寄件人|户名|法人|法定代表人|委托人|授权人|签署人)[\s：:]+([\u4e00-\u9fff]{2,4}(?:·[\u4e00-\u9fff]{2,6})?)"
@@ -153,13 +153,24 @@ NAME_PREFIX_RE = re.compile(
 NAME_ROLE_RE = re.compile(
     rf"(?:我是|组织者|负责人|发起人|主理人|联系人|开票人|收款人|经办人|复核人|制单人|审核人|申请人)[\s：:]*({SURNAMES}[\u4e00-\u9fff]{{1,2}}(?:·[\u4e00-\u9fff]{{2,6}})?)"
 )
+COMPOUND_SURNAMES = {
+    "欧阳", "上官", "司徒", "诸葛", "东方", "皇甫", "令狐", "慕容", "司马",
+    "夏侯", "宇文", "长孙", "公孙", "轩辕", "司空", "闻人", "赫连", "尉迟",
+}
+NAME_STOP_CHARS = set("的了和与及跟或把被给向")
+TITLE_FOLLOWERS = {
+    "老师", "同学", "同事", "先生", "女士", "小姐", "经理", "主任", "教授",
+    "医生", "师傅", "同志", "院长", "校长", "部长", "局长", "处长", "科长",
+    "组长", "队长", "博士", "硕士",
+}
+_NAME_BOUNDARY = "|".join(sorted(TITLE_FOLLOWERS, key=len, reverse=True))
 NAME_TOKEN_RE = re.compile(
-    rf"(?<![\u4e00-\u9fff])({SURNAMES}[\u4e00-\u9fff]{{1,2}})(?![\u4e00-\u9fff])"
+    rf"(?:(?<![\u4e00-\u9fff])|(?<=[和与及跟或]))({SURNAMES}[\u4e00-\u9fff]{{1,2}})(?:(?![\u4e00-\u9fff])|(?=(?:{_NAME_BOUNDARY}|[的了和与及跟或向给被把])))"
 )
 ADDR_LEAD_RE = re.compile(
     r"^(?:(?:办公|联系|收货|家庭|详细)?(?:地址|住址)(?:是|为|在)|住在|位于|在)"
 )
-NON_NAME_SUFFIX = set("区省市县镇村路街道巷号楼室院店厂部局处科组队网站点版型费率额量数日年月日时分秒群表图单据票款项书场厅馆")
+NON_NAME_SUFFIX = set("区省市县镇村路街道巷号楼室院店厂部局处科组队网站点版型费率额量数年日时分秒群表图单据票款项书场厅馆")
 NON_NAME_WORDS = {
     "公司", "有限", "集团", "同学", "老师", "先生", "女士", "小姐", "经理", "主任",
     "教授", "医生", "师傅", "公园", "广场", "医院", "学校", "大学", "银行", "科技",
@@ -187,8 +198,28 @@ NON_NAME_WORDS = {
     "左转", "右转", "文字", "文档", "文案", "证书", "合同",
     "银行卡", "签名", "签章", "盖章", "列表",
     "税率表", "电子票", "组织者", "志愿者", "负责人",
+    "本月", "上月", "下月", "当月", "次月", "年月", "岁月", "满月", "正月",
+    "东方", "西方", "南方", "北方", "东南", "东北", "西南", "西北",
+    "东方明珠", "东方财富", "东方航空", "东方卫视",
+    "全世界", "高质量", "高标准", "高效率", "高水平",
+    *COMPOUND_SURNAMES,
 }
 NON_NAME_TAIL_WORDS = ("公司", "有限", "集团", "同学", "老师", "先生", "女士", "小姐", "经理", "主任", "公园", "广场", "医院", "学校", "大学", "银行", "中心", "记录", "安排", "集合", "系统", "平台")
+
+
+def _trim_name_span(text, a, b):
+    value = text[a:b]
+    if "·" in value:
+        return a, b
+    surname_len = 2 if value[:2] in COMPOUND_SURNAMES else 1
+    while b - a > surname_len + 1:
+        if b - a - 2 >= surname_len + 1 and text[b - 2 : b] in TITLE_FOLLOWERS:
+            b -= 2
+        elif text[b - 1 : b + 1] in TITLE_FOLLOWERS or text[b - 1] in NAME_STOP_CHARS:
+            b -= 1
+        else:
+            break
+    return a, b
 
 
 def is_plausible_name(value, *, allow_two_char=False):
@@ -281,20 +312,38 @@ def scan_text(text, *, short_ocr=False):
             hits.append(finding(kind, span=[a, b], value=value))
     for pattern in (NAME_PREFIX_RE, NAME_ROLE_RE):
         for match in pattern.finditer(text):
-            a, b = match.span(1)
+            a, b = _trim_name_span(text, *match.span(1))
             if any(a < f["span"][1] and b > f["span"][0] for f in hits):
                 continue
-            value = match[1]
+            value = text[a:b]
             if is_plausible_name(value, allow_two_char=True):
                 hits.append(finding("name", span=[a, b], value=value))
     for match in NAME_TOKEN_RE.finditer(text):
-        a, b = match.span(1)
+        a, b = _trim_name_span(text, *match.span(1))
         if any(a < f["span"][1] and b > f["span"][0] for f in hits):
             continue
-        value = match[1]
+        value = text[a:b]
         if is_plausible_name(value, allow_two_char=short_ocr):
             hits.append(finding("name", span=[a, b], value=value))
     return sorted(hits, key=lambda f: f["span"][0])
+
+
+CLAUSE_DELIMS = set("，。；！？、,\n;!?【】[]")
+
+
+def _clause_anchor(f, text):
+    a, b = f["span"]
+    i = a
+    while i > max(0, a - 32) and text[i - 1] not in CLAUSE_DELIMS:
+        i -= 1
+    j = b
+    while j < min(len(text), b + 32) and text[j] not in CLAUSE_DELIMS:
+        j += 1
+    left = text[i:a].strip()
+    right = text[b:j].strip()
+    if not left and not right:
+        return None
+    return (f["category"], text[a:b], left, right)
 
 
 def inherit_text(old, before, after):
@@ -304,27 +353,33 @@ def inherit_text(old, before, after):
         a, b = f["span"]
         return f["category"], text[a:b]
 
-    prev = {key(f, before): f for f in old}
-    old_counts = Counter(key(f, before) for f in old)
-    new_counts = Counter(key(f, after) for f in hits)
-
-    def context(f, text):
-        a, b = f["span"]
-        return (key(f, text), text[max(0, a - 8) : a], text[b : b + 8])
-
-    old_context = Counter(context(f, before) for f in old)
-    new_context = Counter(context(f, after) for f in hits)
-    matches = {context(f, before): f for f in old}
+    # Inherit directly when a value is globally unique; for repeated values require full clause label identity.
+    anchors = (
+        lambda f, s: key(f, s),
+        _clause_anchor,
+    )
+    tables = []
+    for anchor in anchors:
+        old_keys = [anchor(f, before) for f in old]
+        new_keys = [anchor(f, after) for f in hits]
+        tables.append(
+            (
+                anchor,
+                Counter(k for k in old_keys if k is not None),
+                Counter(k for k in new_keys if k is not None),
+                {k: f for k, f in zip(old_keys, old) if k is not None},
+            )
+        )
+    used = set()
     for f in hits:
-        k = key(f, after)
-        if old_counts[k] == new_counts[k] == 1:
-            source = prev[k]
-        else:
-            ctx = context(f, after)
-            if old_context[ctx] != 1 or new_context[ctx] != 1:
-                continue
-            source = matches[ctx]
-        f.update({s: source[s] for s in ("id", "decision", "group")})
+        for anchor, old_counts, new_counts, prev in tables:
+            k = anchor(f, after)
+            if k is not None and old_counts[k] == new_counts[k] == 1:
+                source = prev[k]
+                if source["id"] not in used:
+                    used.add(source["id"])
+                    f.update({s: source[s] for s in ("id", "decision", "group")})
+                    break
     return hits
 
 

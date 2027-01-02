@@ -14,6 +14,12 @@ class VerificationError(Exception):
         super().__init__(problem)
 
 
+def _is_uniform(patch):
+    return not ImageChops.difference(
+        patch, Image.new("RGB", patch.size, patch.getpixel((0, 0)))
+    ).getbbox()
+
+
 def apply_mosaic(out, rect):
     x, y, r, b = rect
     w, h = r - x, b - y
@@ -26,13 +32,21 @@ def apply_mosaic(out, rect):
     mosaic = patch.resize((cols, rows), Image.Resampling.BOX).resize(
         (w, h), Image.Resampling.NEAREST
     )
+    if not _is_uniform(patch) and not ImageChops.difference(mosaic, patch).getbbox():
+        # Fall back to opaque solid fill when pixelation cannot alter a tiny region.
+        mosaic = Image.new("RGB", (w, h), COLOR)
     out.paste(mosaic, (x, y))
 
 
-def apply_motion_blur(out, rect):
+def apply_motion_blur(out, rect, inner=None):
     x, y, r, b = rect
     w, h = r - x, b - y
+    if w < 1 or h < 1:
+        return
+    orig_patch = out.crop(rect)
     if w < 2 or h < 2:
+        if not _is_uniform(orig_patch):
+            out.paste(Image.new("RGB", (w, h), COLOR), (x, y))
         return
     width, height = out.size
     pad = max(12, min(80, w // 3))
@@ -48,38 +62,56 @@ def apply_motion_blur(out, rect):
     lx, ly = x - px0, y - py0
     blurred_crop = blurred[ly : ly + h, lx : lx + w]
     orig_crop = patch[ly : ly + h, lx : lx + w]
-    # Keep mask=1.0 across the entire inner target box; confine feathering to the 4px expansion rim.
-    rim = min(4, min(w, h) // 4)
-    if min(w, h) >= 12 and rim > 0:
+    # Feather only across the actual outer expansion margin outside inner; keep inner 100% blurred.
+    ix, iy, ir, ib = inner if inner is not None else rect
+    left = min(w, max(0, ix - x))
+    top = min(h, max(0, iy - y))
+    right = min(w, max(0, r - ir))
+    bottom = min(h, max(0, b - ib))
+    if min(w, h) >= 12 and (left or top or right or bottom):
         mask = np.ones((h, w), dtype=np.float32)
-        ramp = np.linspace(0.35, 1.0, rim, dtype=np.float32)
-        mask[:rim, :] *= ramp[:, None]
-        mask[-rim:, :] *= ramp[::-1, None]
-        mask[:, :rim] *= ramp[None, :]
-        mask[:, -rim:] *= ramp[None, ::-1]
-        mask = mask[..., None]
+        if top:
+            mask[:top, :] *= np.linspace(0.35, 1.0, top + 1, dtype=np.float32)[:-1, None]
+        if bottom:
+            mask[h - bottom :, :] *= np.linspace(
+                0.35, 1.0, bottom + 1, dtype=np.float32
+            )[-2::-1, None]
+        if left:
+            mask[:, :left] *= np.linspace(0.35, 1.0, left + 1, dtype=np.float32)[
+                None, :-1
+            ]
+        if right:
+            mask[:, w - right :] *= np.linspace(
+                0.35, 1.0, right + 1, dtype=np.float32
+            )[None, -2::-1]
         blended = np.clip(
-            blurred_crop * mask + orig_crop * (1.0 - mask), 0, 255
+            blurred_crop * mask[..., None] + orig_crop * (1.0 - mask[..., None]),
+            0,
+            255,
         ).astype(np.uint8)
     else:
         blended = blurred_crop
-    out.paste(Image.fromarray(blended), (x, y))
+    result = Image.fromarray(blended)
+    if not _is_uniform(orig_patch) and not ImageChops.difference(result, orig_patch).getbbox():
+        result = Image.new("RGB", (w, h), COLOR)
+    out.paste(result, (x, y))
 
 
 def mask_layers(masks, size):
     # A thumbnail may combine mosaic, opaque and illustrated masks. Never
     # mosaic the whole preview when just a few source fields were selected.
     for f in masks:
+        inners = f.get("parts", [f["box"]])
         boxes = rectangles(f, *size)
         styles = f.get("part_styles", [f.get("mask_style", "solid")])
         keys = f.get("part_art", [f.get("art", "")])
-        for rect, style, key in zip(boxes, styles, keys, strict=True):
-            yield f, rect, style, key
+        for rect, inner, style, key in zip(boxes, inners, styles, keys, strict=True):
+            yield f, rect, inner, style, key
 
 
 def opaque_layers(masks, size):
     layers = []
-    for _, rect, style, key in mask_layers(masks, size):
+    for _, rect, _, style, key in mask_layers(masks, size):
         if style == "solid":
             x, y, r, b = rect
             layers.append((rect, key, (r - x) * (b - y)))
@@ -112,11 +144,11 @@ def render(root, media, text, findings):
             for f in findings
             if f["target"] == m["id"] and f["decision"] == "MASK" and f["box"]
         ]
-        for _, rect, style, _ in mask_layers(masks, out.size):
+        for _, rect, inner, style, _ in mask_layers(masks, out.size):
             if style == "mosaic":
                 apply_mosaic(out, rect)
             elif style == "blur":
-                apply_motion_blur(out, rect)
+                apply_motion_blur(out, rect, inner)
         paint_opaque(out, root, masks)
         name = f"脱敏图_{i:02}.png"
         out.save(dest / name, "PNG")
@@ -150,15 +182,15 @@ def verify_image(path, m, findings):
             paint_opaque(expected, path.parents[1], masks)
         # Deterministically replay mosaic/blur masks so partial rendering or pixel tampering fails.
         expected_masked = None
-        if any(style != "solid" for _, _, style, _ in mask_layers(masks, image.size)):
+        if any(style != "solid" for _, _, _, style, _ in mask_layers(masks, image.size)):
             expected_masked = orig_im.convert("RGB")
-            for _, r_box, r_style, _ in mask_layers(masks, image.size):
+            for _, r_box, r_inner, r_style, _ in mask_layers(masks, image.size):
                 if r_style == "mosaic":
                     apply_mosaic(expected_masked, r_box)
                 elif r_style == "blur":
-                    apply_motion_blur(expected_masked, r_box)
+                    apply_motion_blur(expected_masked, r_box, r_inner)
             paint_opaque(expected_masked, path.parents[1], masks)
-        for f, rect, style, _ in mask_layers(masks, image.size):
+        for f, rect, _, style, _ in mask_layers(masks, image.size):
             verify_patch(
                 image,
                 orig_im,

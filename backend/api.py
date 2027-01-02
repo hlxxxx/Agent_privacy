@@ -61,7 +61,7 @@ class Review(Strict):
     design: str = Field(default="", max_length=64)
     reference: bool = False
     category: str = ""
-    text: str = Field(default="", max_length=4000)
+    text: str = Field(default="", max_length=8000)
     intent: Intent | None = None
 
 
@@ -167,13 +167,19 @@ def create_app(data_dir=None):
 
     async def receive(req, t, rescan):
         async with req.form(
-            max_files=MAX_IMAGES, max_fields=5, max_part_size=24000
+            max_files=MAX_IMAGES, max_fields=5, max_part_size=65536
         ) as form:
             try:
                 intent = Intent.model_validate_json(form.get("intent", "{}"))
                 order = json.loads(form.get("order", "[]"))
                 rev = int(form.get("revision", "0"))
-                text = form.get("caption", "").strip()
+                # Normalize browser CRLF line endings before checking the 4000-character limit.
+                text = (
+                    form.get("caption", "")
+                    .replace("\r\n", "\n")
+                    .replace("\r", "\n")
+                    .strip()
+                )
                 if not isinstance(order, list) or not all(
                     isinstance(k, str) for k in order
                 ):
@@ -449,7 +455,9 @@ def create_app(data_dir=None):
         elif act == "preview":
             t.original_view = p.original
         elif act == "text":
-            text = p.text.strip()
+            text = p.text.replace("\r\n", "\n").replace("\r", "\n").strip()
+            if len(text) > 4000:
+                raise HTTPException(422, "正文最多 4000 字")
             if not text and not t.media:
                 raise HTTPException(422, "请保留正文或至少一张图片")
             e.checkpoint(t, "TEXT")

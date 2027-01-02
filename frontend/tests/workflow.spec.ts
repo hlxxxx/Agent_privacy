@@ -413,3 +413,102 @@ test("投放截图单图复核可一次完成九项，含业务字段", async ({
     ),
   ).toBe(true);
 });
+
+test("多行满额正文、自由裁剪还原、贴边动感模糊与合成双副本同步", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "正文", exact: true }).click();
+  await page
+    .getByLabel("发布正文")
+    .fill("甲".repeat(2000) + "\n" + "乙".repeat(1999));
+  await expect(page.locator(".text-input small")).toContainText("4000 / 4000");
+  await page.getByRole("button", { name: "开始扫描" }).click();
+  await expect(
+    page.getByRole("heading", { name: "风险复核", exact: true }),
+  ).toBeVisible();
+  await page.evaluate(async () => {
+    const id = sessionStorage.getItem("yj-task");
+    if (id)
+      await fetch("/v1/tasks/" + id, {
+        method: "DELETE",
+        headers: { "X-Local-Action": "review" },
+      });
+    sessionStorage.removeItem("yj-task");
+  });
+
+  await page.goto("/");
+  const samples = await page.evaluate(() => {
+    const src = document.createElement("canvas"),
+      dest = document.createElement("canvas");
+    src.width = 200;
+    src.height = 300;
+    dest.width = 640;
+    dest.height = 480;
+    const g = src.getContext("2d")!,
+      h = dest.getContext("2d")!;
+    g.fillStyle = "#1d3557";
+    g.fillRect(0, 0, 200, 300);
+    g.fillStyle = "#ffffff";
+    g.fillRect(22, 70, 156, 180);
+    g.fillStyle = "#e76f51";
+    g.beginPath();
+    g.arc(70, 125, 28, 0, 2 * Math.PI);
+    g.fill();
+    h.fillStyle = "#e0eae5";
+    h.fillRect(0, 0, 640, 480);
+    h.drawImage(src, 60, 100, 120, 180);
+    h.drawImage(src, 420, 90, 100, 150);
+    return [src, dest].map((c) => c.toDataURL("image/png").split(",")[1]);
+  });
+
+  await page.locator("input[type=file]").setInputFiles({
+    name: "crop-check.png",
+    mimeType: "image/png",
+    buffer: Buffer.from(samples[0], "base64"),
+  });
+  await page.getByRole("button", { name: "查看或裁剪图 1" }).click();
+  await page.getByRole("button", { name: "裁剪图片" }).click();
+  await page.getByRole("button", { name: "应用裁剪" }).click();
+  await expect(page.locator(".file-row small")).toContainText("已裁剪");
+  await page.getByRole("button", { name: "查看或裁剪图 1" }).click();
+  await page.getByRole("button", { name: "还原原图" }).click();
+  await page.getByRole("button", { name: "关闭" }).first().click();
+  await expect(page.locator(".file-row small")).not.toContainText("已裁剪");
+  await page.getByRole("button", { name: "移除图 1" }).click();
+
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: /选择图片/ }).click();
+  await (await chooser).setFiles(
+    samples.map((b64, i) => ({
+      name: `pair-${i}.png`,
+      mimeType: "image/png",
+      buffer: Buffer.from(b64, "base64"),
+    })),
+  );
+  await page.getByRole("button", { name: "开始扫描" }).click();
+  await expect(page.locator(".copy-strip")).toContainText("2 处嵌套图片", {
+    timeout: 30000,
+  });
+  await page.locator(".tabs button").first().click();
+  const ref = page.getByLabel(/图 1 仅作参考/);
+  await ref.click();
+  await expect(ref).toBeChecked();
+  await page.getByRole("button", { name: "补框" }).click();
+  const host = (await page.locator(".canvas-host").boundingBox())!;
+  await page.mouse.move(host.x + 8, host.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(host.x + host.width * 0.6, host.y + host.height * 0.6, {
+    steps: 5,
+  });
+  await page.mouse.up();
+  await page.getByRole("button", { name: "动感模糊" }).click();
+  await page.getByRole("button", { name: /一键处理全部/ }).click();
+  await page.getByRole("button", { name: "确认并导出" }).click();
+  for (const cb of await page.locator("dialog input[type=checkbox]").all())
+    await cb.check();
+  await page.getByRole("button", { name: "确认导出", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "脱敏副本已就绪" }),
+  ).toBeVisible();
+});

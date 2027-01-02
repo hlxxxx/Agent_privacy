@@ -970,3 +970,200 @@ def test_evaluation_font_and_idempotent_offline_install(monkeypatch):
     offline.install()
     offline.install()
     assert hooks == [offline.loopback_only]
+
+
+def test_compound_surnames_full_redaction_and_non_name_filter(client):
+    compound = (
+        "欧阳 上官 司徒 诸葛 东方 皇甫 令狐 慕容 司马 夏侯 宇文 长孙 公孙 轩辕 司空 闻人 赫连 尉迟"
+    ).split()
+    for surname in compound:
+        for given in ("修", "小明", "明月"):
+            full = surname + given
+            for prefix in ("我是", "姓名：", "负责人", ""):
+                sample = prefix + full + "。"
+                hits = [
+                    sample[slice(*f["span"])]
+                    for f in scan_text(sample)
+                    if f["category"] == "name"
+                ]
+                assert hits == [full]
+    for non_name in ("东方", "东方明珠", "东方航空", "本月", "上月"):
+        assert not scan_text(non_name, short_ocr=True)
+    assert [
+        "上官明月"[slice(*f["span"])] for f in scan_text("上官明月", short_ocr=True)
+    ] == ["上官明月"]
+    for sample, expected in (
+        ("欧阳修和诸葛孔明老师。", ["欧阳修", "诸葛孔明"]),
+        ("我是欧阳修和诸葛孔明老师。", ["欧阳修", "诸葛孔明"]),
+        ("姓名：上官清也。", ["上官清也"]),
+        ("姓名：李明老师。", ["李明"]),
+    ):
+        assert [
+            sample[slice(*f["span"])]
+            for f in scan_text(sample)
+            if f["category"] == "name"
+        ] == expected
+
+    c = client
+    t = finish(
+        c, upload(c, "我是上官明月，欧阳修的同事，负责人诸葛孔明老师。").json()
+    )
+    t = edit(c, t, "apply_all", mask_style="solid")
+    t = deliver(c, t)
+    assert t["state"] == "EXPORTED"
+    assert (
+        c.get(path(t, "downloads/脱敏正文.txt")).content.decode()
+        == "我是[姓名已隐藏]，[姓名已隐藏]的同事，负责人[姓名已隐藏]老师。"
+    )
+
+
+def test_edge_clamped_blur_and_tiny_image_solid_fallback(client):
+    import cv2
+    import numpy as np
+
+    c = client
+    # 1. Full-bleed edge-touching box must not blend raw corner pixels into inner area.
+    arr = (np.indices((120, 160)).sum(axis=0) % 2 * 255).astype(np.uint8)
+    buf = io.BytesIO()
+    Image.fromarray(arr).convert("RGB").save(buf, "PNG")
+    t = finish(c, upload(c, images=[buf.getvalue()]).json())
+    mid = t["media"][0]["id"]
+    t = edit(c, t, "add", target=mid, box=[0, 0, 160, 120], mask_style="blur")
+    if any(f["decision"] == "PENDING" for f in t["findings"]):
+        t = edit(c, t, "apply_all", mask_style="blur")
+    t = deliver(c, t)
+    assert t["state"] == "EXPORTED"
+    out_im = Image.open(io.BytesIO(c.get(path(t, "downloads/脱敏图_01.png")).content))
+    pixels = np.asarray(out_im)[:, :, 0]
+    ref = cv2.GaussianBlur(
+        cv2.blur(arr, (81, 1), borderType=cv2.BORDER_REPLICATE), (1, 31), 0
+    )
+    assert int((cv2.absdiff(pixels, ref) > 2).sum()) == 0
+
+    # 2. Tiny / 1px-thin non-uniform regions fall back to opaque solid fill and pass verification.
+    for (w, h), style in [((2, 2), "mosaic"), ((1, 40), "blur"), ((40, 1), "blur")]:
+        tiny = (np.indices((h, w)).sum(axis=0) % 2 * 255).astype(np.uint8)
+        tbuf = io.BytesIO()
+        Image.fromarray(tiny).convert("RGB").save(tbuf, "PNG")
+        tt = finish(c, upload(c, images=[tbuf.getvalue()]).json())
+        tmid = tt["media"][0]["id"]
+        tt = edit(c, tt, "add", target=tmid, box=[0, 0, w, h], mask_style=style)
+        tt = deliver(c, tt)
+        assert tt["state"] == "EXPORTED"
+
+
+def test_document_replica_detection_across_scales(tmp_path):
+    from backend.regions import find_copies
+    from evaluation.run import font, overlap
+    from PIL import ImageDraw
+
+    def make_card(name, addr, id_no):
+        im = Image.new("RGB", (640, 420), "#f5f8fc")
+        d = ImageDraw.Draw(im)
+        d.rounded_rectangle(
+            (15, 15, 625, 405), radius=18, fill="#eef4fa", outline="#7f9bb8", width=3
+        )
+        d.text((45, 45), f"姓名  {name}", font=font(26), fill="#1b2430")
+        d.text((45, 195), f"住址  {addr}", font=font(21), fill="#1b2430")
+        d.text((45, 330), f"公民身份号码  {id_no}", font=font(26), fill="#111")
+        d.ellipse((440, 210, 560, 330), outline=(215, 28, 28), width=7)
+        return im
+
+    card = make_card("李晓明", "北京市海淀区中关村南大街5号", "110101199203152036")
+    other = make_card("王小华", "测试市东城区和平大道88号", "110101199906171234")
+    card.save(tmp_path / "source.png")
+
+    bg = Image.new("RGB", (960, 780), "white")
+    bd = ImageDraw.Draw(bg)
+    bd.text((50, 35), "交易明细对账单", font=font(30), fill="#1e293b")
+    screen = tmp_path / "screen.png"
+    bg.save(screen)
+    assert not find_copies(screen, "dest", ["source"])
+
+    for pct in (25, 35, 44, 50, 55, 75, 85, 100):
+        shot = bg.copy()
+        w, h = round(640 * pct / 100), round(420 * pct / 100)
+        x, y = (80, 300) if pct > 59 else (580, 480)
+        shot.paste(card.resize((w, h), Image.Resampling.BOX), (x, y))
+        shot.save(screen)
+        found = find_copies(screen, "dest", ["source"])
+        assert (
+            found
+            and max(overlap(f["box"], [x, y, x + w, y + h]) for f in found) > 0.85
+        )
+
+    # Same document template and seal with different holder fields (even when address matches) must not false-link.
+    near = make_card("王小华", "北京市海淀区中关村南大街5号", "110101199203152148")
+    for neg in (other, near):
+        for pct in (40, 50, 60, 75):
+            shot = bg.copy()
+            w, h = round(640 * pct / 100), round(420 * pct / 100)
+            shot.paste(neg.resize((w, h), Image.Resampling.BOX), (80, 300))
+            shot.save(screen)
+            assert not find_copies(screen, "dest", ["source"])
+
+    # Portrait 1080x1920 at 29% (odd coarse width) and dual geometric copies (zero-variance rim tile) must both hit.
+    tall = Image.new("RGB", (1080, 1920), "#eeeeee")
+    w29, h29 = round(640 * 0.29), round(420 * 0.29)
+    tall.paste(card.resize((w29, h29), Image.Resampling.BOX), (80, 640))
+    tall.save(screen)
+    found29 = find_copies(screen, "dest", ["source"])
+    assert (
+        found29
+        and max(overlap(f["box"], [80, 640, 80 + w29, 640 + h29]) for f in found29)
+        > 0.85
+    )
+
+
+def test_crlf_4000_char_limit_and_duplicate_phone_inheritance(client):
+    c = client
+    # 1. 4000-character caption with browser CRLF line endings must succeed.
+    crlf_4000 = "甲" * 2000 + "\r\n" + "乙" * 1999
+    res = c.post(
+        "/v1/tasks",
+        files={"caption": (None, crlf_4000), "intent": (None, "{}")},
+    )
+    assert res.status_code == 200
+    t_crlf = finish(c, res.json())
+    assert len(t_crlf["text"]) == 4000
+
+    # 2. Duplicate phone decisions survive prefix insertion near start, without mis-inheriting KEEP on ambiguous replacement.
+    base_txt = f"客服一 {PHONE}，客服二 {PHONE}"
+    t = finish(c, upload(c, base_txt).json())
+    p1, p2 = [f for f in t["findings"] if f["category"] == "phone"]
+    t = edit(c, t, "decision", id=p1["id"], decision="KEEP")
+    t = edit(c, t, "decision", id=p2["id"], decision="MASK")
+    t = edit(c, t, "text", text="【通知】" + base_txt)
+    assert [
+        f["decision"] for f in t["findings"] if f["category"] == "phone"
+    ] == ["KEEP", "MASK"]
+
+    # Deleting the kept clause and adding a new clause must not transfer KEEP to the new clause.
+    t = edit(c, t, "text", text=f"客服二 {PHONE}，备用 {PHONE}")
+    decisions = [f["decision"] for f in t["findings"] if f["category"] == "phone"]
+    assert "KEEP" not in decisions and decisions[1] == "PENDING"
+
+    # Rewriting a kept clause before trailing punctuation must reset to PENDING for both phone and email.
+    for kind, val in (("phone", PHONE), ("email", "qa@example.test")):
+        tc = finish(c, upload(c, f"客服一 {val}，客服二 {val}。").json())
+        first, second = [f for f in tc["findings"] if f["category"] == kind]
+        tc = edit(c, tc, "decision", id=first["id"], decision="MASK")
+        tc = edit(c, tc, "decision", id=second["id"], decision="KEEP")
+        swapped = edit(c, tc, "text", text=f"客服二 {val}，客服一 {val}。")
+        assert [
+            f["decision"] for f in swapped["findings"] if f["category"] == kind
+        ] == ["KEEP", "MASK"]
+        undone = edit(c, swapped, "undo")
+        for before_lbl, after_lbl in (
+            ("客服二", "备用"),
+            ("客服二联系信息", "备用联系信息"),
+            ("公开联系信息", "私人联系信息"),
+        ):
+            t_lbl = finish(c, upload(c, f"客服一 {val}，{before_lbl} {val}。").json())
+            f1, f2 = [f for f in t_lbl["findings"] if f["category"] == kind]
+            t_lbl = edit(c, t_lbl, "decision", id=f1["id"], decision="MASK")
+            t_lbl = edit(c, t_lbl, "decision", id=f2["id"], decision="KEEP")
+            rewritten = edit(c, t_lbl, "text", text=f"客服一 {val}，{after_lbl} {val}。")
+            assert [
+                f["decision"] for f in rewritten["findings"] if f["category"] == kind
+            ] == ["MASK", "PENDING"]
